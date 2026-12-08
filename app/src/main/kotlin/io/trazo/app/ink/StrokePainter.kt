@@ -25,7 +25,6 @@ object StrokePainter {
         strokeJoin = Paint.Join.ROUND
     }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val path = Path()
 
     /** Ángulo del bisel de la punta caligráfica (sube hacia la derecha). */
     private const val NIB_ANGLE = -Math.PI.toFloat() / 4f
@@ -85,15 +84,40 @@ object StrokePainter {
             return
         }
         paint.color = color
-        path.rewind()
+        val segments = segmentsOf(stroke, uniform)
+        for (i in segments.widths.indices) {
+            paint.strokeWidth = segments.widths[i]
+            canvas.drawPath(segments.paths[i], paint)
+        }
+    }
+
+    /** Tramos ya armados de un trazo: un Path por ancho cuantizado. */
+    private class Segments(val points: List<*>, val size: Int, val width: Float, val brush: Brush, val uniform: Boolean,
+                           val paths: List<Path>, val widths: FloatArray)
+
+    // Rearmar las curvas de toda la hoja en cada regrabado era lo más caro al borrar o mover (registro de
+    // rendimiento: dibujos de 45–70 ms con 400+ trazos). Los trazos son inmutables: se cachea por id y se
+    // valida con la lista de puntos (misma instancia y tamaño), así un trazo húmedo que crece se rearma.
+    private val cache = object : LinkedHashMap<String, Segments>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Segments>) = size > CACHE_SIZE
+    }
+    private const val CACHE_SIZE = 6000
+
+    private fun segmentsOf(stroke: InkStroke, uniform: Boolean): Segments {
+        val pts = stroke.points
+        cache[stroke.id]?.let {
+            if (it.points === pts && it.size == pts.size && it.width == stroke.width && it.brush == stroke.brush && it.uniform == uniform) return it
+        }
+        val paths = ArrayList<Path>(2)
+        val widths = ArrayList<Float>(2)
+        var path = Path()
         var bucket = quantize(widthAt(stroke, 1))
         path.moveTo(pts[0].x, pts[0].y)
         for (i in 1 until pts.size) {
             val w = if (uniform) bucket else quantize(widthAt(stroke, i))
             if (abs(w - bucket) > 1e-3f) {
-                paint.strokeWidth = bucket
-                canvas.drawPath(path, paint)
-                path.rewind()
+                paths += path; widths += bucket
+                path = Path()
                 path.moveTo(pts[i - 1].x, pts[i - 1].y)
                 bucket = w
             }
@@ -106,8 +130,8 @@ object StrokePainter {
                 path.lineTo(pts[i].x, pts[i].y)
             }
         }
-        paint.strokeWidth = bucket
-        canvas.drawPath(path, paint)
+        paths += path; widths += bucket
+        return Segments(pts, pts.size, stroke.width, stroke.brush, uniform, paths, widths.toFloatArray()).also { cache[stroke.id] = it }
     }
 
     private fun quantize(w: Float) = (w * 4f).toInt().coerceAtLeast(1) / 4f

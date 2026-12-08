@@ -753,12 +753,15 @@ class InkCanvasView @JvmOverloads constructor(
                         panLastX = event.getX(i); panLastY = event.getY(i)
                         if (drawingKind != PointerKind.FINGER) stylusNearUntil = event.eventTime + PALM_WINDOW_MS
                     } else if (i >= 0) {
-                        for (h in 0 until event.historySize) {
-                            val (x, y) = boundedScreenInkPoint(event.getHistoricalX(i, h), event.getHistoricalY(i, h))
-                            c.penMove(x, y, event.getHistoricalPressure(i, h), event.getHistoricalEventTime(h))
+                        // Un solo aviso de «la hoja cambió» por evento táctil, no uno por punto histórico.
+                        c.batch {
+                            for (h in 0 until event.historySize) {
+                                val (x, y) = boundedScreenInkPoint(event.getHistoricalX(i, h), event.getHistoricalY(i, h))
+                                c.penMove(x, y, event.getHistoricalPressure(i, h), event.getHistoricalEventTime(h))
+                            }
+                            val (x, y) = boundedScreenInkPoint(event.getX(i), event.getY(i))
+                            c.penMove(x, y, event.getPressure(i), event.eventTime)
                         }
-                        val (x, y) = boundedScreenInkPoint(event.getX(i), event.getY(i))
-                        c.penMove(x, y, event.getPressure(i), event.eventTime)
                         if (drawingKind != PointerKind.FINGER) stylusNearUntil = event.eventTime + PALM_WINDOW_MS
                     }
                 } else if (navigating) {

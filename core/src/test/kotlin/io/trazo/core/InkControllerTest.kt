@@ -285,4 +285,18 @@ class InkControllerTest {
         assertFalse(controller.isContactActive)
         assertNotNull(strokes.singleOrNull())
     }
+
+    @Test fun `erasing a long swipe announces the page change once per touch event`() {
+        pen.stroke(listOf(10f to 100f, 400f to 100f))
+        controller.tool = Tool.ERASER
+        var changes = 0
+        controller.addListener { if (it === InkEvent.PageChanged) changes++ }
+        controller.penDown(0f, 50f, 0.5f, 0L, PointerKind.STYLUS, 1f)
+        controller.penMove(5f, 100f, 0.5f, 10L)
+        changes = 0
+        // Un salto largo: la goma interpola muchos sub-pasos, cada uno corta la línea.
+        controller.batch { controller.penMove(400f, 100f, 0.5f, 20L); controller.penMove(400f, 120f, 0.5f, 25L) }
+        assertEquals(1, changes)
+        controller.penUp(400f, 120f, 0.5f, 30L)
+    }
 }

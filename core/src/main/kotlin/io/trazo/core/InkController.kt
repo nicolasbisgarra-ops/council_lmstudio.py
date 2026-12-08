@@ -134,7 +134,30 @@ class InkController(
     private val listeners = mutableListOf<(InkEvent) -> Unit>()
     fun addListener(l: (InkEvent) -> Unit) { listeners += l }
     fun removeListener(l: (InkEvent) -> Unit) { listeners -= l }
-    private fun emit(e: InkEvent) = listeners.toList().forEach { it(e) }
+    private fun emit(e: InkEvent) {
+        if (e === InkEvent.PageChanged && batchDepth > 0) { batchedPageChange = true; return }
+        listeners.toList().forEach { it(e) }
+    }
+
+    private var batchDepth = 0
+    private var batchedPageChange = false
+
+    /**
+     * Junta los [InkEvent.PageChanged] de [block] en uno solo al final. Borrar o arrastrar una selección
+     * avisaba en cada sub-paso (registro de rendimiento: ~340 avisos por segundo, cada uno con trabajo
+     * pesado en el editor y un regrabado de la hoja); el lienzo agrupa así los puntos de cada evento táctil.
+     */
+    fun <T> batch(block: () -> T): T {
+        batchDepth++
+        try {
+            return block()
+        } finally {
+            if (--batchDepth == 0 && batchedPageChange) {
+                batchedPageChange = false
+                emit(InkEvent.PageChanged)
+            }
+        }
+    }
 
     private enum class Mode { NONE, DRAW, CONSUMED, ERASE, STROKE_ERASE, LASSO_PATH, MOVE_SELECTION, SCALE_SELECTION, SHAPE, SHAPE_HANDLE }
 
@@ -447,7 +470,7 @@ class InkController(
                 val step = max(eraserRadiusPx / pxPerUnit / 2f, 0.5f)
                 val d = hypot(x - lastEraseX, y - lastEraseY)
                 val n = (d / step).toInt().coerceAtLeast(1)
-                for (k in 1..n) eraseAt(lastEraseX + (x - lastEraseX) * k / n, lastEraseY + (y - lastEraseY) * k / n)
+                batch { for (k in 1..n) eraseAt(lastEraseX + (x - lastEraseX) * k / n, lastEraseY + (y - lastEraseY) * k / n) }
                 lastEraseX = x; lastEraseY = y
             }
             Mode.LASSO_PATH -> lassoPoints += InkPoint(x, y)
