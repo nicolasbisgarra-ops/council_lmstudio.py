@@ -2,7 +2,7 @@
 
 io.trazo.app.GuiTourTest:.
 
-Time: 16.891
+Time: 11.913
 
 OK (1 test)
 

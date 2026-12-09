@@ -1,8 +1,8 @@
-source_sha=c16a368c1da0fedd0ca724dd11e72123bff418f4
-run_id=43147082051
+source_sha=2651895e197551a7ea662409efa0b52768ae6c1e
+run_id=48323936102
 run_attempt=1
 ref=claude/imolementa-esto-ag7u18
-built_at=2026-11-12T03:23:38Z
-sha256 4f63e717293ffac65828f14d82db29c42b45547fa3be20b1908eee71ece671d3  output/Trazo-debug-androidTest.apk
-sha256 a62363ffc9199c531b12fadc92b2d391ba79a61a27f90cc618e61ed4fd488da5  output/Trazo-debug.apk
+built_at=2026-12-09T14:33:42Z
+sha256 ef1702a75bf6ac39ac84244591f74395a641a19210ba5eac81d736c94f9e7d29  output/Trazo-debug-androidTest.apk
+sha256 1192d2f772edf5ca79c6d3c8d94928425d1131384126193cff1c7faed8dccdaa  output/Trazo-debug.apk
 fase=interfaz
