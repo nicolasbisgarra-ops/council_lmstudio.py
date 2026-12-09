@@ -295,6 +295,7 @@ class InkCanvasView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             tapScaled = true
+            navZoomed = true
             zoomBy(detector.scaleFactor, detector.focusX, detector.focusY)
             return true
         }
@@ -683,7 +684,7 @@ class InkCanvasView @JvmOverloads constructor(
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 // Un DOWN inicia siempre un gesto nuevo: se descarta cualquier contacto que quedó colgado.
-                if (action == MotionEvent.ACTION_DOWN) { cancelContact(); navigating = false }
+                if (action == MotionEvent.ACTION_DOWN) { cancelContact(); navigating = false; navStartedAt = 0L }
                 val tool = event.getToolType(index)
                 val kind = kindOf(event, index, spenButton)
                 val canDraw = isStylus(tool) || tool == MotionEvent.TOOL_TYPE_MOUSE ||
@@ -694,7 +695,7 @@ class InkCanvasView @JvmOverloads constructor(
                     penButtonInAir = false
                     penClicks = 0
                     removeCallbacks(penClickDone)
-                    if (navigating) navigating = false
+                    if (navigating) { navigating = false; navEnd() }
                 }
                 // Palma: dedo mientras el lápiz está apoyado o cerca, o un contacto demasiado ancho.
                 val palmBlocked = tool == MotionEvent.TOOL_TYPE_FINGER &&
@@ -710,6 +711,7 @@ class InkCanvasView @JvmOverloads constructor(
                     panLastX = event.getX(index); panLastY = event.getY(index)
                     val (x, y) = boundedScreenInkPoint(event.getX(index), event.getY(index))
                     c.penDown(x, y, event.getPressure(index), event.eventTime, kind, pxPerUnit)
+                    traceContext(c)
                     cancelLassoHold()
                     val onSelection = c.selectionBounds?.let { c.handleBounds(it) }?.contains(x, y) == true
                     if (onLassoLongPress != null && c.contactTool == Tool.LASSO && !onSelection) {
@@ -722,6 +724,7 @@ class InkCanvasView @JvmOverloads constructor(
                     postOnAnimation(ticker)
                 } else if (tool == MotionEvent.TOOL_TYPE_FINGER && !palmBlocked && drawingPointerId == INVALID) {
                     navigating = true
+                    navBegin()
                     navigate(event)
                 } else if (mode == Mode.PAD && padZoomable && tool == MotionEvent.TOOL_TYPE_FINGER &&
                     drawingPointerId != INVALID && drawingKind == PointerKind.FINGER && event.pointerCount == 2
@@ -732,6 +735,7 @@ class InkCanvasView @JvmOverloads constructor(
                     drawingPointerId = INVALID
                     removeCallbacks(ticker)
                     navigating = true
+                    navBegin()
                     navigate(event)
                 }
             }
@@ -783,17 +787,48 @@ class InkCanvasView @JvmOverloads constructor(
                 } else if (navigating) {
                     navigate(event)
                 }
-                if (action == MotionEvent.ACTION_UP) navigating = false
+                if (action == MotionEvent.ACTION_UP) { navigating = false; navEnd() }
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelLassoHold()
                 if (drawingPointerId != INVALID) c.cancel()
                 drawingPointerId = INVALID
                 navigating = false
+                navEnd()
             }
         }
         invalidate()
         return true
+    }
+
+    // ------------------------------------------------------------------ registro de rendimiento
+
+    private var navStartedAt = 0L
+    private var navZoomed = false
+
+    private fun navBegin() {
+        if (navStartedAt != 0L || !io.trazo.app.data.InkProbe.enabled) return
+        navStartedAt = SystemClock.uptimeMillis()
+        navZoomed = false
+        traceContext(controller ?: return)
+    }
+
+    /** Fin de un gesto con los dedos: "nav:zoom" o "nav:pan" con cuánto duró. */
+    private fun navEnd() {
+        if (navStartedAt == 0L) return
+        val ms = (SystemClock.uptimeMillis() - navStartedAt).toFloat()
+        navStartedAt = 0L
+        io.trazo.app.data.ActionTrace.act(if (navZoomed) "nav:zoom" else "nav:pan", ms)
+    }
+
+    /** Herramienta, punta, zoom (en pasos de 25 %) y hoja: el resumen reparte los cuadros lentos por esto. */
+    private fun traceContext(c: InkController) {
+        if (!io.trazo.app.data.InkProbe.enabled) return
+        val zoom = (zoomPercent + 12) / 25 * 25
+        io.trazo.app.data.ActionTrace.context(
+            "ctx",
+            "tool=${c.contactTool ?: c.tool},brush=${c.brush},zoom=$zoom,dark=${paperColors.dark},mode=$mode",
+        )
     }
 
     private fun navigate(event: MotionEvent) {
@@ -1028,6 +1063,7 @@ class InkCanvasView @JvmOverloads constructor(
         val h = max(1, kotlin.math.ceil(pageHeight.toDouble()).toInt())
         val sized = node.width == w && node.height == h
         if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion || math !== dryNodeMath) {
+            val recordStart = System.nanoTime()
             node.setPosition(0, 0, w, h)
             val cc = node.beginRecording()
             try {
@@ -1042,6 +1078,7 @@ class InkCanvasView @JvmOverloads constructor(
             dryNodeVersion = version
             dryNodeMath = math
             dryNodeValid = true
+            traceDryRecord(System.nanoTime() - recordStart, c?.page?.allInk, c?.page?.images?.size ?: 0)
         }
         canvas.save()
         canvas.concat(docToScreen)
@@ -1058,6 +1095,22 @@ class InkCanvasView @JvmOverloads constructor(
         // La capa raster ya no hace falta: se libera su memoria.
         cache?.let { it.recycle(); cache = null; cacheValid = false }
         return true
+    }
+
+    /**
+     * Regrabado de la hoja: cuánto tardó (solo si pasa de 4 ms, para no llenar el registro) y, si cambió,
+     * de qué está hecha la hoja (lápiz y resaltador usan capas, que cuestan más al mover o hacer zoom).
+     */
+    private fun traceDryRecord(nanos: Long, ink: List<InkStroke>?, images: Int) {
+        if (!io.trazo.app.data.InkProbe.enabled) return
+        val ms = nanos / 1_000_000f
+        if (ms > 4f) io.trazo.app.data.ActionTrace.act("dry:record", ms)
+        if (ink == null) return
+        var pencil = 0
+        var highlighter = 0
+        for (s in ink) when (s.brush) { Brush.PENCIL -> pencil++; Brush.HIGHLIGHTER -> highlighter++; else -> Unit }
+        // En pasos de 50 trazos para no anotar un cambio por cada trazo nuevo.
+        io.trazo.app.data.ActionTrace.context("page", "strokes=${ink.size / 50 * 50},pencil=${pencil / 10 * 10},hl=${highlighter / 10 * 10},img=$images")
     }
 
     private fun drawDryLayer(canvas: Canvas) {

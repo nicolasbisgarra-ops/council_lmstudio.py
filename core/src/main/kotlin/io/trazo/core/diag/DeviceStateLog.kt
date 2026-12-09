@@ -142,7 +142,7 @@ object DeviceStateLog {
 
     private fun StringBuilder.str(k: String, v: String) {
         append(",\"").append(k).append("\":\"")
-        for (c in v.take(64)) if (c == '"' || c == '\\' || c.isISOControl()) append('_') else append(c)
+        for (c in v.take(160)) if (c == '"' || c == '\\' || c.isISOControl()) append('_') else append(c)
         append('"')
     }
     private fun StringBuilder.num(k: String, v: Int) { append(",\"").append(k).append("\":").append(v) }
@@ -268,6 +268,26 @@ object DeviceStateLog {
         if (actions.isNotEmpty()) {
             line("")
             line("Acciones: " + countNames(actions, 12))
+            val bursts = bursts(actions)
+            if (bursts.isNotEmpty()) {
+                line("Ráfagas (máximo por segundo):")
+                bursts.forEach { line("- $it") }
+            }
+            val culprits = culprits(actions)
+            if (culprits.isNotEmpty()) {
+                line("Antes de los cuadros/dibujos lentos (en los 300 ms previos):")
+                culprits.forEach { line("- $it") }
+            }
+            val contexts = byContext(actions)
+            if (contexts.isNotEmpty()) {
+                line("Por contexto (herramienta, punta, zoom, hoja):")
+                contexts.forEach { line("- $it") }
+            }
+            val timed = timed(actions)
+            if (timed.isNotEmpty()) {
+                line("Duraciones medidas:")
+                timed.forEach { line("- $it") }
+            }
             val moments = slowMoments(sorted, actions)
             if (moments.isNotEmpty()) {
                 line("Momentos más trabados (qué se estaba haciendo):")
@@ -304,4 +324,85 @@ object DeviceStateLog {
                     " → " + (if (others.isEmpty()) "sin acciones" else countNames(others, 6))
             }
     }
+
+    private fun isProbe(name: String) =
+        name == "slow-frame" || name == "slow-draw" || name.startsWith("ctx:") || name.startsWith("page:") || name.startsWith("device:")
+
+    private fun isSlow(name: String) = name == "slow-frame" || name == "slow-draw"
+
+    /**
+     * Las acciones más repetidas en poco tiempo: para cada nombre, el máximo dentro de un segundo. Una ráfaga
+     * de cientos por segundo (como «la hoja cambió» al borrar) es trabajo que conviene agrupar.
+     */
+    fun bursts(actions: List<DeviceAction>, top: Int = 6, minPerSecond: Int = 20): List<String> =
+        actions.filter { !it.name.startsWith("ctx:") && !it.name.startsWith("page:") }.groupBy { it.name }
+            .mapValues { (_, list) ->
+                val ts = list.map { it.t }.sorted()
+                var lo = 0
+                var best = 0
+                for (hi in ts.indices) {
+                    while (ts[hi] - ts[lo] >= 1_000L) lo++
+                    best = max(best, hi - lo + 1)
+                }
+                best
+            }
+            .filter { it.value >= minPerSecond }
+            .entries.sortedByDescending { it.value }.take(top)
+            .map { "${it.key}: hasta ${it.value}/s" }
+
+    /**
+     * Para cada acción, en qué parte de los cuadros o dibujos lentos apareció en los [windowMs] previos.
+     * Las que están antes de casi todos son las sospechosas.
+     */
+    fun culprits(actions: List<DeviceAction>, windowMs: Long = 300L, top: Int = 8): List<String> {
+        val acts = actions.sortedBy { it.t }
+        val slow = acts.filter { isSlow(it.name) }
+        if (slow.isEmpty()) return emptyList()
+        val others = acts.filter { !isProbe(it.name) }
+        val counts = HashMap<String, Int>()
+        var lo = 0
+        for (s in slow) {
+            while (lo < others.size && others[lo].t < s.t - windowMs) lo++
+            val seen = HashSet<String>()
+            var i = lo
+            while (i < others.size && others[i].t <= s.t) { seen += others[i].name; i++ }
+            seen.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+        }
+        return counts.entries.sortedByDescending { it.value }.take(top).map { (name, n) ->
+            "$name: antes del ${(n * 1000f / slow.size).roundToInt() / 10f} % (${n}/${slow.size})"
+        }
+    }
+
+    /**
+     * Cuadros lentos por minuto según el último contexto anotado («ctx:tool=…,brush=…,zoom=…»). El tiempo de
+     * cada tramo entre acciones se corta en [idleCapMs] para no contar la app quieta.
+     */
+    fun byContext(actions: List<DeviceAction>, top: Int = 8, idleCapMs: Long = 5_000L): List<String> {
+        val acts = actions.sortedBy { it.t }
+        if (acts.none { it.name.startsWith("ctx:") }) return emptyList()
+        val time = HashMap<String, Long>()
+        val slow = HashMap<String, Int>()
+        var ctx = "?"
+        var prev = acts.first().t
+        for (a in acts) {
+            time[ctx] = (time[ctx] ?: 0L) + (a.t - prev).coerceIn(0L, idleCapMs)
+            prev = a.t
+            when {
+                a.name.startsWith("ctx:") -> ctx = a.name.removePrefix("ctx:")
+                a.name == "slow-frame" -> slow[ctx] = (slow[ctx] ?: 0) + 1
+            }
+        }
+        return time.entries.filter { it.value >= 10_000L }.sortedByDescending { it.value }.take(top).map { (c, ms) ->
+            val min = ms / 60_000f
+            val n = slow[c] ?: 0
+            String.format(Locale.ROOT, "%s: %.1f lentos/min (%d en %.1f min)", c, n / min, n, min)
+        }
+    }
+
+    /** Acciones con duración (gestos, regrabados de la hoja…): cuántas, promedio y peor. */
+    fun timed(actions: List<DeviceAction>, top: Int = 8): List<String> =
+        actions.filter { !it.ms.isNaN() && !isSlow(it.name) }.groupBy { it.name }
+            .entries.sortedByDescending { it.value.size }.take(top).map { (name, list) ->
+                String.format(Locale.ROOT, "%s ×%d: prom %.1f ms, peor %.0f ms", name, list.size, list.map { it.ms }.average(), list.maxOf { it.ms })
+            }
 }

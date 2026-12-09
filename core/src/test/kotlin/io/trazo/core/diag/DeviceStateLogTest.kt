@@ -114,4 +114,26 @@ class DeviceStateLogTest {
         val text = DeviceStateLog.summarize(samples, actions)
         assertTrue(text, "Momentos más trabados" in text)
     }
+
+    @Test fun `rafagas, sospechosos, contexto y duraciones`() {
+        val acts = ArrayList<DeviceAction>()
+        acts += DeviceAction(0L, "ctx:tool=PEN")
+        for (k in 1..9) acts += DeviceAction(k * 2_000L, "touch:stylus")
+        acts += DeviceAction(20_000L, "ctx:tool=ERASER")
+        // Goma: 50 avisos en medio segundo y cuadros lentos detrás.
+        for (k in 0 until 50) acts += DeviceAction(21_000L + k * 10, "ink:PageChanged")
+        for (k in 0 until 5) acts += DeviceAction(21_100L + k * 50, "slow-frame", ms = 30f)
+        acts += DeviceAction(25_000L, "nav:zoom", ms = 400f)
+        acts += DeviceAction(26_000L, "nav:zoom", ms = 200f)
+        acts += DeviceAction(40_000L, "release")
+
+        val bursts = DeviceStateLog.bursts(acts)
+        assertEquals(listOf("ink:PageChanged: hasta 50/s"), bursts)
+        val culprits = DeviceStateLog.culprits(acts)
+        assertTrue(culprits.toString(), culprits.first().startsWith("ink:PageChanged: antes del 100.0 %"))
+        val ctx = DeviceStateLog.byContext(acts)
+        assertTrue(ctx.toString(), ctx.any { it.startsWith("tool=ERASER:") && "(5 en" in it })
+        assertTrue(ctx.toString(), ctx.any { it.startsWith("tool=PEN:") && "(0 en" in it })
+        assertEquals(listOf("nav:zoom ×2: prom 300.0 ms, peor 400 ms"), DeviceStateLog.timed(acts))
+    }
 }

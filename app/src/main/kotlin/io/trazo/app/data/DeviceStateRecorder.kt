@@ -103,6 +103,11 @@ class DeviceStateRecorder(private val context: Context, filesDir: File) {
             ActionTrace.recorder = this
             runCatching { window.addOnFrameMetricsAvailableListener(frameListener, handler) }
             record("start")
+            // Con qué equipo se midió: modelo, Android y versión de Trazo (para comparar registros).
+            val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+            pending.append(DeviceStateLog.encodeAction(DeviceAction(System.currentTimeMillis(),
+                "device:${Build.MANUFACTURER} ${Build.MODEL}|sdk=${Build.VERSION.SDK_INT}|app=$version|hz=${hz.toInt()}", screen))).append('\n')
+            ActionTrace.resetContext()
             handler.postDelayed(tick, INTERVAL_MS)
         }
     }
@@ -244,8 +249,8 @@ class DeviceStateRecorder(private val context: Context, filesDir: File) {
 
     companion object {
         const val INTERVAL_MS = 5_000L
-        /** Unos 2 MB por archivo, dos archivos: varios días de uso con todas las acciones. */
-        const val MAX_BYTES = 2L * 1024 * 1024
+        /** Unos 6 MB por archivo, dos archivos: más de una hora de uso intenso con todas las acciones. */
+        const val MAX_BYTES = 6L * 1024 * 1024
         private const val FLUSH_CHARS = 16 * 1024
         private const val MAX_SLOW_PER_TICK = 40
         private const val MB = 1024L * 1024
@@ -312,4 +317,18 @@ object ActionTrace {
     fun act(name: String, ms: Float = Float.NaN) {
         recorder?.action(name, ms)
     }
+
+    private val contexts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Anota el contexto ([kind] = "ctx" herramienta/punta/zoom, "page" composición de la hoja) solo si
+     * cambió: queda como acción "ctx:…" y el resumen reparte los cuadros lentos según el último.
+     */
+    fun context(kind: String, value: String) {
+        val r = recorder ?: return
+        if (contexts.put(kind, value) == value) return
+        r.action("$kind:$value")
+    }
+
+    fun resetContext() = contexts.clear()
 }
