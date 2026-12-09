@@ -335,7 +335,7 @@ internal fun PanelMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Compo
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
+        shape = LocalUiStyle.current.menuShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) { content() }
 }
@@ -608,7 +608,7 @@ private fun EditorMenu(vm: EditorViewModel, actions: EditorActions, buttonSize: 
     }
     Box {
         ToolButton(Icons.Filled.MoreVert, "Más opciones", onClick = { open = true }, size = buttonSize)
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp)) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = LocalUiStyle.current.menuShape) {
             item("Nueva página", TrazoIcons.Pages, action = vm::addPage)()
             item("Duplicar página", TrazoIcons.Duplicate, action = vm::duplicatePage)()
             item("Mover página antes", Icons.AutoMirrored.Filled.KeyboardArrowLeft, vm.pageIndex > 0) { vm.movePage(-1) }()
@@ -695,7 +695,7 @@ fun SelectionPill(
         { ToolButton(Icons.Filled.Delete, "Borrar selección", onClick = { vm.controller.deleteSelection() }) },
     )
     Surface(
-        shape = RoundedCornerShape(if (dock == BarDock.FREE) 20.dp else 28.dp),
+        shape = LocalUiStyle.current.barShape ?: RoundedCornerShape(if (dock == BarDock.FREE) 20.dp else 28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 6.dp,
         modifier = modifier,
@@ -802,7 +802,7 @@ fun CompactToolbar(
         add { EditorMenu(vm, actions) }
     }
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = LocalUiStyle.current.barShape ?: RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = 8.dp,
         modifier = modifier.width((columns * 44 + 12).dp),

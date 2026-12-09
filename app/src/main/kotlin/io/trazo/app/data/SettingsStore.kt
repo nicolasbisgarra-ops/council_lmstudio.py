@@ -19,6 +19,19 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Tema de la interfaz. OLED usa negro puro. */
 enum class ThemeMode(val label: String) { SYSTEM("Sistema"), DARK("Oscuro"), LIGHT("Claro"), OLED("OLED") }
 
+/**
+ * Estilo visual de toda la app. CLASSIC respeta el tema (claro/oscuro/OLED) y el acento elegidos; los
+ * demás traen su propia paleta, letras, formas y hoja (Grafito es oscuro, el resto claros).
+ */
+enum class UiStyle(val label: String, val summary: String) {
+    CLASSIC("Clásico", "Usa el tema y el acento que elijas"),
+    PAPEL("Papel", "Crema, tinta azul y títulos con serifa"),
+    GRAFITO("Grafito", "Oscuro con acento lima"),
+    PASTEL("Pastel", "Claro, redondeado y coral"),
+    SUIZO("Suizo", "Blanco y negro, grilla estricta y rojo"),
+    FLOTANTE("Flotante", "Gris claro, paneles flotantes y violeta"),
+}
+
 /** Color de la hoja: el que corresponde al tema de la interfaz, o siempre clara u oscura. */
 enum class PaperTone(val label: String) { THEME("Tema"), LIGHT("Clara"), DARK("Oscura"), OLED("Negra OLED") }
 
@@ -65,6 +78,7 @@ data class TrazoSettings(
     /** Cuando el usuario corrige o enseña un gesto en la hoja, se guarda como ejemplo del patrón. */
     val learnFromCorrections: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val uiStyle: UiStyle = UiStyle.CLASSIC,
     val accent: Int = DEFAULT_ACCENT,
     val accent2: Int = DEFAULT_ACCENT_2,
     /** Punta de la pluma. */
@@ -144,6 +158,7 @@ class SettingsStore(context: Context) {
         scratchToErase = prefs.getBoolean("scratchToErase", true),
         learnFromCorrections = prefs.getBoolean("learnFromCorrections", true),
         themeMode = prefs.enum("themeMode", ThemeMode.SYSTEM),
+        uiStyle = prefs.enum("uiStyle", UiStyle.CLASSIC),
         accent = prefs.getInt("accent", DEFAULT_ACCENT),
         accent2 = prefs.getInt("accent2", DEFAULT_ACCENT_2),
         brush = prefs.enum("brush", Brush.PEN).takeIf { it != Brush.HIGHLIGHTER } ?: Brush.PEN,
@@ -200,6 +215,7 @@ class SettingsStore(context: Context) {
             .putBoolean("scratchToErase", s.scratchToErase)
             .putBoolean("learnFromCorrections", s.learnFromCorrections)
             .putString("themeMode", s.themeMode.name)
+            .putString("uiStyle", s.uiStyle.name)
             .putInt("accent", s.accent)
             .putInt("accent2", s.accent2)
             .putString("brush", s.brush.name)

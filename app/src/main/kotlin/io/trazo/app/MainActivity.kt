@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
         val banner = intent.getStringExtra(EXTRA_DEMO_BANNER)
         setContent {
             val settings by trazo.settings.settings.collectAsState()
-            TrazoTheme(settings.themeMode, settings.accent, settings.accent2) {
+            TrazoTheme(settings.themeMode, settings.accent, settings.accent2, settings.uiStyle) {
                 // Íconos de las barras del sistema según el tema elegido en la app, no el del sistema.
                 val dark = LocalDarkTheme.current
                 DisposableEffect(dark) {

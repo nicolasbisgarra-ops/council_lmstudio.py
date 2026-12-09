@@ -14,6 +14,7 @@ import io.trazo.app.data.DEFAULT_ACCENT
 import io.trazo.app.data.DEFAULT_ACCENT_2
 import io.trazo.app.data.PaperTone
 import io.trazo.app.data.ThemeMode
+import io.trazo.app.data.UiStyle
 import io.trazo.app.ink.PaperColors
 import io.trazo.app.ink.argbToHsl
 import io.trazo.app.ink.hslToArgb
@@ -57,17 +58,25 @@ fun TrazoTheme(
     mode: ThemeMode = ThemeMode.SYSTEM,
     accent: Int = DEFAULT_ACCENT,
     accent2: Int = DEFAULT_ACCENT_2,
+    style: UiStyle = UiStyle.CLASSIC,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (mode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK, ThemeMode.OLED -> true
+    val systemDark = isSystemInDarkTheme()
+    // Un estilo con paleta propia fija claro u oscuro; el clásico sigue el ajuste de tema.
+    val dark = when {
+        style != UiStyle.CLASSIC -> style.isDark
+        mode == ThemeMode.SYSTEM -> systemDark
+        mode == ThemeMode.LIGHT -> false
+        else -> true
     }
-    val oled = mode == ThemeMode.OLED
-    val scheme = remember(dark, oled, accent, accent2) { trazoColorScheme(dark, oled, accent, accent2) }
-    CompositionLocalProvider(LocalDarkTheme provides dark, LocalOledTheme provides oled) {
-        MaterialTheme(colorScheme = scheme, content = content)
+    val oled = style == UiStyle.CLASSIC && mode == ThemeMode.OLED
+    val scheme = remember(style, dark, oled, accent, accent2) {
+        styleColorScheme(style) ?: trazoColorScheme(dark, oled, accent, accent2)
+    }
+    val typography = remember(style) { styleTypography(style) }
+    val shapes = remember(style) { styleShapes(style) }
+    CompositionLocalProvider(LocalDarkTheme provides dark, LocalOledTheme provides oled, LocalUiStyle provides style) {
+        MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
     }
 }
 
@@ -76,7 +85,9 @@ fun TrazoTheme(
 fun paperColors(tone: PaperTone): PaperColors {
     val dark = LocalDarkTheme.current
     val oled = LocalOledTheme.current
+    val styled = stylePaper(LocalUiStyle.current)
     return when {
+        tone == PaperTone.THEME && styled != null -> styled
         tone == PaperTone.OLED -> PaperColors.BLACK
         tone == PaperTone.LIGHT || tone == PaperTone.THEME && !dark -> PaperColors.LIGHT
         oled -> PaperColors.BLACK

@@ -5,6 +5,7 @@ package io.trazo.app.ui
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +77,7 @@ import io.trazo.app.data.PaperTone
 import io.trazo.app.data.SideButtonAction
 import io.trazo.app.data.ThemeMode
 import io.trazo.app.data.TrazoSettings
+import io.trazo.app.data.UiStyle
 import io.trazo.core.MathNotes
 import io.trazo.core.Paper
 
@@ -317,10 +319,16 @@ private fun SettingsPage(
 ) {
     when (section) {
         PreferenceSection.APPEARANCE -> PrefCard("Apariencia") {
-            Text("Tema", style = MaterialTheme.typography.bodyMedium)
-            ChoiceRow(ThemeMode.entries, s.themeMode, { it.label }, { m -> update { it.copy(themeMode = m) } })
-            Text("Color de acento", style = MaterialTheme.typography.bodyMedium)
-            AccentGrid(s, onPick = { p -> update { it.copy(accent = p.accent, accent2 = p.second) } }, onCustom = { pick(PrefColor.Accent) })
+            Text("Estilo", style = MaterialTheme.typography.bodyMedium)
+            StyleGrid(s.uiStyle) { st -> update { it.copy(uiStyle = st) } }
+            if (s.uiStyle == UiStyle.CLASSIC) {
+                Text("Tema", style = MaterialTheme.typography.bodyMedium)
+                ChoiceRow(ThemeMode.entries, s.themeMode, { it.label }, { m -> update { it.copy(themeMode = m) } })
+                Text("Color de acento", style = MaterialTheme.typography.bodyMedium)
+                AccentGrid(s, onPick = { p -> update { it.copy(accent = p.accent, accent2 = p.second) } }, onCustom = { pick(PrefColor.Accent) })
+            } else {
+                Hint("${s.uiStyle.label} trae sus propios colores, letras y hoja. Para elegir tema claro u oscuro y el color de acento, volvé a «Clásico».")
+            }
             Text("Tono de hoja", style = MaterialTheme.typography.bodyMedium)
             ChoiceRow(PaperTone.entries, s.paperTone, { it.label }, { t -> update { it.copy(paperTone = t) } })
             Hint("OLED usa negro puro. En hoja oscura las tintas oscuras se ven claras; el color guardado de cada trazo no cambia.")
@@ -443,6 +451,44 @@ internal fun PrefCard(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Los estilos visuales como tarjetas con una muestra de sus colores. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StyleGrid(current: UiStyle, onPick: (UiStyle) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        UiStyle.entries.forEach { st ->
+            val selected = st == current
+            val (bg, surface, accent, text) = st.swatch
+            Column(
+                Modifier
+                    .width(136.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(
+                        if (selected) 3.dp else 1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(14.dp),
+                    )
+                    .clickable(role = Role.RadioButton, onClick = { onPick(st) })
+                    .semantics {
+                        contentDescription = "Estilo ${st.label}: ${st.summary}"
+                        this.selected = selected
+                    },
+            ) {
+                Box(Modifier.fillMaxWidth().height(64.dp).background(bg).padding(10.dp)) {
+                    Box(Modifier.width(44.dp).height(44.dp).clip(RoundedCornerShape(minOf(st.coverRadius, 12.dp))).background(surface))
+                    Box(Modifier.align(Alignment.TopEnd).width(48.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(text))
+                    Box(Modifier.align(Alignment.BottomEnd).size(22.dp).clip(if (st == UiStyle.SUIZO) RoundedCornerShape(0.dp) else CircleShape).background(accent))
+                    if (selected) Icon(Icons.Filled.Check, null, tint = accent, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 30.dp).size(20.dp))
+                }
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Text(st.label, style = MaterialTheme.typography.labelLarge)
+                    Text(st.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
+            }
+        }
+    }
 }
 
 /** Preajustes de acento (dos tonos por círculo) y el arcoíris para un acento libre. */

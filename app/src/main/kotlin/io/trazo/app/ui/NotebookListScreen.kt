@@ -35,6 +35,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import io.trazo.app.data.UiStyle
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -331,7 +334,7 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
                     Box {
                         // Compacto y pegado al título para que no empuje el texto ni quede debajo.
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MoreVert, "Más opciones") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp)) {
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = LocalUiStyle.current.menuShape) {
                             NotebookSort.entries.forEach { o ->
                                 DropdownMenuItem(
                                     text = { Text("Ordenar: ${o.label}") },
@@ -370,11 +373,25 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { creating = true },
-                icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("Nuevo cuaderno") },
-            )
+            val style = LocalUiStyle.current
+            val fabShape = style.fabShape
+            if (fabShape == null) {
+                ExtendedFloatingActionButton(
+                    onClick = { creating = true },
+                    icon = { Icon(Icons.Filled.Add, null) },
+                    text = { Text("Nuevo cuaderno") },
+                )
+            } else {
+                // Los estilos usan el color de acento lleno, como en sus diseños.
+                ExtendedFloatingActionButton(
+                    onClick = { creating = true },
+                    icon = { Icon(Icons.Filled.Add, null) },
+                    text = { Text("Nuevo cuaderno") },
+                    shape = fabShape,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
         },
     ) { padding ->
         when {
@@ -633,18 +650,35 @@ private fun NotebookCard(
     compact: Boolean = false,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val style = LocalUiStyle.current
     @Composable
     fun cover(modifier: Modifier) {
+        val shape = RoundedCornerShape(style.coverRadius)
+        // Suizo marca la tapa con un filete negro en vez de sombra; Pastel y Flotante la apoyan más suave.
+        val elevation = when (style) {
+            UiStyle.SUIZO -> 0.dp
+            UiStyle.PASTEL, UiStyle.FLOTANTE -> 2.dp
+            else -> 4.dp
+        }
         Surface(
             onClick = onOpen,
-            shape = RoundedCornerShape(10.dp),
-            modifier = modifier.aspectRatio(Notebook.PAGE_WIDTH / Notebook.PAGE_HEIGHT).shadow(4.dp, RoundedCornerShape(10.dp)),
+            shape = shape,
+            border = if (style == UiStyle.SUIZO) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+            modifier = modifier.aspectRatio(Notebook.PAGE_WIDTH / Notebook.PAGE_HEIGHT).shadow(elevation, shape),
         ) {
-            val cover = coverBitmap(nb.coverFile)
-            if (cover != null) {
-                Image(cover, "Portada de ${nb.name}", Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
-            } else {
-                PageThumbnail(nb.firstPage.allInk, nb.paper, colors, Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
+            Box {
+                val cover = coverBitmap(nb.coverFile)
+                if (cover != null) {
+                    Image(cover, "Portada de ${nb.name}", Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop)
+                } else {
+                    PageThumbnail(nb.firstPage.allInk, nb.paper, colors, Modifier.fillMaxSize().clip(shape))
+                }
+                // Papel: lomo de cuaderno a la izquierda; Suizo: una franja roja fina.
+                when (style) {
+                    UiStyle.PAPEL -> Box(Modifier.fillMaxHeight().width(6.dp).background(MaterialTheme.colorScheme.primary))
+                    UiStyle.SUIZO -> Box(Modifier.fillMaxHeight().width(4.dp).background(MaterialTheme.colorScheme.secondary))
+                    else -> Unit
+                }
             }
         }
     }
@@ -665,7 +699,7 @@ private fun NotebookCard(
             Box {
                 // Compacto y pegado al título para que no empuje el texto ni quede debajo.
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MoreVert, "Opciones de ${nb.name}") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp)) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = LocalUiStyle.current.menuShape) {
                     DropdownMenuItem(text = { Text("Renombrar") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(text = { Text("Mover a carpeta…") }, leadingIcon = { Icon(TrazoIcons.Notebook, null) }, onClick = { menu = false; onMove() })
                     DropdownMenuItem(text = { Text("Portada…") }, leadingIcon = { Icon(TrazoIcons.Import, null) }, onClick = { menu = false; onCover() })
@@ -748,7 +782,7 @@ private fun FolderRow(
             if (current != null) {
                 Box(Modifier.padding(end = 8.dp)) {
                     IconButton(onClick = { onMenu(true) }, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.MoreVert, "Opciones de la carpeta ${current.name}") }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }, shape = RoundedCornerShape(16.dp)) {
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }, shape = LocalUiStyle.current.menuShape) {
                         DropdownMenuItem(text = { Text("Nueva subcarpeta") }, leadingIcon = { Icon(Icons.Filled.Add, null) }, onClick = { onMenu(false); onAddSubfolder(current) })
                         DropdownMenuItem(text = { Text("Mover a…") }, onClick = { onMenu(false); onMove(current) })
                         DropdownMenuItem(text = { Text("Renombrar") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { onMenu(false); onRename(current) })

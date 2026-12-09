@@ -7,8 +7,8 @@ import java.util.Locale
 /** Nombres del buscador y campos que restablece cada página de preferencias. */
 internal enum class PreferenceSection(val title: String, val summary: String, val settingNames: List<String>) {
     APPEARANCE(
-        "Apariencia", "Tema, acento y tono de hoja",
-        listOf("Tema", "Color de acento", "Tono de hoja", "OLED"),
+        "Apariencia", "Estilo, tema, acento y tono de hoja",
+        listOf("Estilo", "Papel", "Grafito", "Pastel", "Suizo", "Flotante", "Tema", "Color de acento", "Tono de hoja", "OLED"),
     ),
     PEN(
         "Lápiz", "Botones del lápiz y colores rápidos",
@@ -55,7 +55,7 @@ internal fun TrazoSettings.resetSection(section: PreferenceSection): TrazoSettin
     val defaults = TrazoSettings()
     return when (section) {
         PreferenceSection.APPEARANCE -> copy(
-            themeMode = defaults.themeMode, accent = defaults.accent, accent2 = defaults.accent2,
+            uiStyle = defaults.uiStyle, themeMode = defaults.themeMode, accent = defaults.accent, accent2 = defaults.accent2,
             paperTone = defaults.paperTone,
         )
         PreferenceSection.PEN -> copy(
