@@ -26,6 +26,7 @@ import io.trazo.core.PatternUpgrades
 import io.trazo.core.PdfImport
 import io.trazo.core.PresetPatterns
 import io.trazo.core.LazyNotebook
+import io.trazo.core.NotebookIndex
 import io.trazo.core.NotebookOrder
 import io.trazo.core.TrazoFormat
 import io.trazo.core.normalizedCover
@@ -165,18 +166,44 @@ class TrazoRepository(root: File) {
 
     private fun fileFor(id: String) = AtomicFile(File(notebooksDir, "${safe(id)}.trazo.json"))
 
-    fun listNotebooks(): List<NotebookSummary> = synchronized(lock) {
-        notebooksDir.listFiles { f -> f.name.endsWith(".trazo.json") }.orEmpty()
-            // Para la portada alcanza con decodificar la primera página.
-            .mapNotNull { f ->
-                runCatching {
-                    val nb = TrazoFormat.decodeLazy(AtomicFile(f).readFully().toString(Charsets.UTF_8))
-                    val (kind, image) = Covers.normalized(nb.coverKind, nb.coverImage)
-                    val cover = image?.let { name -> File(coversDir, name) }?.takeIf { c -> kind == CoverKind.IMAGE && c.isFile }
-                    NotebookSummary(nb.id, nb.name, nb.pageCount, nb.updatedAt, nb.page(0), nb.paper, nb.folderId, cover)
-                }.onFailure { android.util.Log.w("Trazo", "Cuaderno ilegible: ${f.name}", it) }.getOrNull()
-            }
-            .sortedByDescending { it.updatedAt }
+    private val indexFile = AtomicFile(File(root, "notebook-index.json"))
+    /** Lo que muestra el inicio por archivo de cuaderno; ver [NotebookIndex]. Se carga la primera vez. */
+    private var index: HashMap<String, NotebookIndex.Entry>? = null
+    /** Las primeras hojas ya decodificadas, por archivo: volver al inicio no las decodifica otra vez. */
+    private val firstPages = HashMap<String, Pair<NotebookIndex.Entry, Page>>()
+
+    /**
+     * Los cuadernos para la pantalla de inicio. Solo se leen enteros los archivos que cambiaron desde la
+     * última vez (o todos, la primera vez que corre esta versión); el resto sale de `notebook-index.json`.
+     */
+    fun listNotebooks(now: Long = System.currentTimeMillis()): List<NotebookSummary> = synchronized(lock) {
+        val idx = index ?: HashMap(NotebookIndex.decode(runCatching { indexFile.readFully().toString(Charsets.UTF_8) }.getOrNull()))
+            .also { index = it }
+        var dirty = false
+        val seen = HashSet<String>()
+        val out = notebooksDir.listFiles { f -> f.name.endsWith(".trazo.json") }.orEmpty().mapNotNull { f ->
+            seen += f.name
+            val len = f.length()
+            val mod = f.lastModified()
+            runCatching {
+                val cached = idx[f.name]?.takeIf { it.matches(len, mod) && it.pageCount > 0 }
+                val entry = cached ?: NotebookIndex.entryOf(
+                    f.name, len, mod, TrazoFormat.decodeLazy(AtomicFile(f).readFully().toString(Charsets.UTF_8)),
+                ).also {
+                    // Un archivo recién escrito puede cambiar dentro del mismo tic del reloj: no se guarda.
+                    if (now - mod > 3_000L && it.pageCount > 0) { idx[f.name] = it; dirty = true }
+                }
+                val page = firstPages[f.name]?.takeIf { it.first == entry }?.second
+                    ?: entry.firstPage()!!.also { firstPages[f.name] = entry to it }
+                val (kind, image) = Covers.normalized(entry.coverKind, entry.coverImage)
+                val cover = image?.let { name -> File(coversDir, name) }?.takeIf { c -> kind == CoverKind.IMAGE && c.isFile }
+                NotebookSummary(entry.id, entry.name, entry.pageCount, entry.updatedAt, page, entry.paper, entry.folderId, cover)
+            }.onFailure { android.util.Log.w("Trazo", "Cuaderno ilegible: ${f.name}", it) }.getOrNull()
+        }
+        if (idx.keys.retainAll(seen)) dirty = true
+        firstPages.keys.retainAll(seen)
+        if (dirty) runCatching { write(indexFile, NotebookIndex.encode(idx.values)) }
+        out.sortedByDescending { it.updatedAt }
     }
 
     // ------------------------------------------------------------------ carpetas y orden manual

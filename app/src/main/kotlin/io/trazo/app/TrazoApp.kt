@@ -35,14 +35,31 @@ class TrazoApp : Application() {
         CrashReportHandlerInstaller.install(crashReports, appVersionName())
         val images = java.io.File(filesDir, "images")
         io.trazo.app.image.ImagePainter.dir = images
-        // Limpieza de imágenes que ya no usa ningún cuaderno, sin demorar el arranque. Sin imágenes no hay
-        // nada que limpiar y el repositorio no se crea fuera del hilo principal.
+        // El repositorio (con la biblioteca de patrones) se arma ya, fuera del hilo principal: la pantalla de
+        // inicio lo necesita apenas se dibuja.
+        background.execute { repository }
+        // Limpieza de imágenes que ya no usa ningún cuaderno: lee todos los cuadernos, así que va una vez por
+        // día y un rato después de abrir, para no competir con la lista de cuadernos.
         if (images.list().isNullOrEmpty()) return
-        Thread({ runCatching { repository.collectUnusedImages() } }, "trazo-images-gc").apply {
+        val stamp = java.io.File(filesDir, "images-gc-at")
+        if (System.currentTimeMillis() - stamp.lastModified() < IMAGES_GC_EVERY_MS) return
+        Thread({
+            runCatching { Thread.sleep(IMAGES_GC_DELAY_MS) }
+            runCatching { repository.collectUnusedImages() }
+            runCatching { stamp.writeText(System.currentTimeMillis().toString()) }
+        }, "trazo-images-gc").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
             start()
         }
+    }
+
+    /**
+     * Trabajo de arranque y de primer/segundo plano que no debe frenar al hilo principal (armar el
+     * repositorio, encender o apagar la sincronización), en orden.
+     */
+    val background: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "trazo-background").apply { isDaemon = true }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -55,5 +72,8 @@ class TrazoApp : Application() {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
     }.getOrDefault("unknown")
 }
+
+private const val IMAGES_GC_EVERY_MS = 24L * 60 * 60 * 1000
+private const val IMAGES_GC_DELAY_MS = 30_000L
 
 val Context.trazo: TrazoApp get() = applicationContext as TrazoApp

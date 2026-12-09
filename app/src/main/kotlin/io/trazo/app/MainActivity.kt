@@ -115,8 +115,12 @@ class MainActivity : ComponentActivity() {
     // La sincronización busca a los otros dispositivos y sincroniza solo con Trazo en primer plano.
     override fun onStart() {
         super.onStart()
-        trazo.sync.setForeground(true)
-        trazo.web.resume()
+        // Armar la sincronización lee el repositorio: fuera del hilo principal para no demorar el inicio.
+        val app = trazo
+        app.background.execute {
+            app.sync.setForeground(true)
+            app.web.resume()
+        }
         val log = trazo.settings.settings.value.deviceLog
         io.trazo.app.data.InkProbe.enabled = log
         if (log) trazo.deviceLog.start(window)
@@ -149,7 +153,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         if (trazo.settings.settings.value.deviceLog) trazo.deviceLog.stop()
-        trazo.sync.setForeground(false)
+        val app = trazo
+        app.background.execute { app.sync.setForeground(false) }
         super.onStop()
     }
 

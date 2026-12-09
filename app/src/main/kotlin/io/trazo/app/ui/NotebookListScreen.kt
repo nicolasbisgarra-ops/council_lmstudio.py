@@ -148,7 +148,15 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
     val colors = paperColors(settings.paperTone)
     fun refresh() {
         scope.launch {
+            val asked = android.os.SystemClock.uptimeMillis()
             val (list, cat, ord) = withContext(Dispatchers.IO) { Triple(repo.listNotebooks(), repo.folders(), repo.manualOrder()) }
+            val now = android.os.SystemClock.uptimeMillis()
+            io.trazo.app.data.ActionTrace.act("list:load", (now - asked).toFloat())
+            // Desde que arrancó el proceso hasta tener la lista, una vez por arranque.
+            if (!startupLogged) {
+                startupLogged = true
+                io.trazo.app.data.ActionTrace.act("startup:list", (now - android.os.Process.getStartUptimeMillis()).toFloat())
+            }
             items = list
             folders = cat
             if (pendingOrderRevision == null) order = ord
@@ -860,3 +868,6 @@ private fun NoteHits(hits: List<NoteSearch.Entry>, indexing: Boolean, fill: Bool
         HorizontalDivider(Modifier.padding(top = 4.dp))
     }
 }
+
+/** El tiempo de arranque hasta la lista de cuadernos ya quedó en el registro. */
+private var startupLogged = false
