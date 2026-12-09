@@ -1012,7 +1012,6 @@ class InkCanvasView @JvmOverloads constructor(
     private var dryNodeValid = false
     private var dryNodeVersion = -1L
     private var dryNodeMath: List<InkStroke> = emptyList()
-    private var dryNodeScale = 0f
 
     private fun drawDryNode(canvas: Canvas): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated) return false
@@ -1023,22 +1022,17 @@ class InkCanvasView @JvmOverloads constructor(
             it.setClipToBounds(false)
             dryNode = it
         }
-        // El grosor del borde depende del zoom: se regraba solo si el zoom cambió de verdad.
-        val scaleChanged = mode == Mode.NOTEBOOK && paperColors.border != 0 && kotlin.math.abs(pxPerUnit - dryNodeScale) > 0.02f * dryNodeScale
+        // El borde de la hoja oscura se dibuja fuera de la lista (en pantalla): así hacer zoom no regraba toda la
+        // hoja en cada cuadro, que era lo que trababa el zoom con dos dedos.
         val w = max(1, kotlin.math.ceil(pageWidth.toDouble()).toInt())
         val h = max(1, kotlin.math.ceil(pageHeight.toDouble()).toInt())
         val sized = node.width == w && node.height == h
-        if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion || math !== dryNodeMath || scaleChanged) {
+        if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion || math !== dryNodeMath) {
             node.setPosition(0, 0, w, h)
             val cc = node.beginRecording()
             try {
                 if (mode == Mode.NOTEBOOK && paperColors.shadow != 0) cc.drawRect(4f, 6f, pageWidth + 4f, pageHeight + 6f, shadowPaint)
                 PaperPainter.draw(cc, paper, pageWidth, pageHeight, paperColors)
-                if (mode == Mode.NOTEBOOK && paperColors.border != 0) {
-                    borderPaint.color = paperColors.border
-                    borderPaint.strokeWidth = 1.5f * density / pxPerUnit
-                    cc.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), borderPaint)
-                }
                 c?.page?.images?.takeIf { it.isNotEmpty() }?.let { ImagePainter.draw(cc, it, paperColors.dark) }
                 c?.page?.allInk?.let { StrokePainter.drawAll(cc, it, paperColors.dark) }
                 StrokePainter.drawInkOnly(cc, math, paperColors.dark)
@@ -1047,13 +1041,20 @@ class InkCanvasView @JvmOverloads constructor(
             }
             dryNodeVersion = version
             dryNodeMath = math
-            dryNodeScale = pxPerUnit
             dryNodeValid = true
         }
         canvas.save()
         canvas.concat(docToScreen)
         canvas.drawRenderNode(node)
         canvas.restore()
+        if (mode == Mode.NOTEBOOK && paperColors.border != 0) {
+            // Mismo borde que antes (1,5 dp en pantalla); ahora queda encima de la tinta, solo en el filo de la hoja.
+            val (l, t) = documentToScreen(0f, 0f)
+            val (r, b) = documentToScreen(pageWidth.toFloat(), pageHeight.toFloat())
+            borderPaint.color = paperColors.border
+            borderPaint.strokeWidth = 1.5f * density
+            canvas.drawRect(l, t, r, b, borderPaint)
+        }
         // La capa raster ya no hace falta: se libera su memoria.
         cache?.let { it.recycle(); cache = null; cacheValid = false }
         return true
