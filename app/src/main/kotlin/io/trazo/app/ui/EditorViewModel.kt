@@ -162,6 +162,8 @@ class EditorViewModel(
     /** Versión de los cambios y última versión confirmada en disco (abrir o mirar no modifica). */
     private var editVersion = 0L
     private var savedVersion = 0L
+    /** Última versión mandada al hilo de guardado (puede no haber llegado a disco todavía). */
+    private var queuedVersion = 0L
     private var attaching = false
     private var attachedPageId: String? = null
 
@@ -1873,23 +1875,49 @@ class EditorViewModel(
         saveJob = viewModelScope.launch {
             delay(700)
             if (savedVersion == editVersion) return@launch
-            val version = editVersion
-            val snapshot = syncNotebook() ?: return@launch
-            val saved = withContext(Dispatchers.IO) { runCatching { repo.saveLazy(snapshot) }.isSuccess }
-            if (saved) savedVersion = maxOf(savedVersion, version)
+            enqueueSave()
         }
     }
 
-    /** Guardado inmediato si hay cambios aún no confirmados en disco (al pasar a segundo plano o salir). */
-    fun saveNow() {
+    /**
+     * Guardado inmediato si hay cambios aún no confirmados en disco (al pasar a segundo plano o salir).
+     *
+     * La copia del cuaderno se arma acá (es memoria, rápido); la escritura va al hilo de guardado del
+     * repositorio, así el hilo principal no espera al disco ni a la sincronización o la limpieza de imágenes
+     * que tengan el candado. Lo que lea el cuaderno después (la lista, otra pantalla, la sincronización) ve
+     * igual esta versión: el repositorio escribe los guardados pendientes antes de leer.
+     *
+     * [waitMillis] espera, como mucho ese tiempo, a que llegue a disco: al pasar a segundo plano conviene
+     * que quede escrito antes de que Android pueda cerrar el proceso.
+     */
+    fun saveNow(waitMillis: Long = 0L) {
         io.trazo.app.data.ActionTrace.act("vm:saveNow")
         saveJob?.cancel()
         if (savedVersion == editVersion) return
-        val version = editVersion
-        val snapshot = syncNotebook() ?: return
-        repo.saveLazy(snapshot)
-        savedVersion = version
+        // Ya va en camino (por ejemplo, volver y enseguida cerrar el editor): no se copia otra vez.
+        if (queuedVersion == editVersion && pendingSave?.isDone == false) {
+            if (waitMillis > 0) runCatching { pendingSave?.get(waitMillis, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            return
+        }
+        val pending = enqueueSave() ?: return
+        if (waitMillis > 0) runCatching { pending.get(waitMillis, java.util.concurrent.TimeUnit.MILLISECONDS) }
     }
+
+    /** Copia lo dibujado y lo manda al hilo de guardado; la versión se confirma cuando llega a disco. */
+    private fun enqueueSave(): java.util.concurrent.Future<*>? {
+        val version = editVersion
+        val snapshot = syncNotebook() ?: return null
+        queuedVersion = version
+        return repo.saveLazyAsync(snapshot) { ok ->
+            if (!ok) return@saveLazyAsync
+            // El resultado llega desde el hilo de guardado: la versión se anota en el principal.
+            mainHandler.post { savedVersion = maxOf(savedVersion, version) }
+        }.also { pendingSave = it }
+    }
+
+    private var pendingSave: java.util.concurrent.Future<*>? = null
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onCleared() {
         app.trazo.web.detach(webHost)

@@ -8,6 +8,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Bibliotecas nativas que lleva el APK. Los teléfonos (el S24 y cualquier Android de 64 bits) usan arm64-v8a;
+// x86_64 solo sirve para emuladores en una PC y duplicaba llama.cpp y MediaPipe: era la mitad del APK.
+// Para un emulador x86_64: ./gradlew :app:assembleDebug -Ptrazo.abis=arm64-v8a,x86_64 (así lo hace el CI).
+val trazoAbis: Set<String> = providers.gradleProperty("trazo.abis").orNull
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+    ?.takeIf { it.isNotEmpty() }
+    ?: setOf("arm64-v8a")
+
 android {
     namespace = "io.trazo.app"
     compileSdk = 35
@@ -20,7 +28,7 @@ android {
         versionName = "0.2.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += setOf("arm64-v8a", "x86_64")
+            abiFilters += trazoAbis
         }
         externalNativeBuild {
             cmake {

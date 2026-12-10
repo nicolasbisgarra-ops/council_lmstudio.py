@@ -170,7 +170,9 @@ fun EditorScreen(
             when (e) {
                 // Una interrupción nunca convierte un gesto a medio sostener.
                 Lifecycle.Event.ON_PAUSE -> vm.controller.cancel()
-                Lifecycle.Event.ON_STOP -> vm.saveNow()
+                // A segundo plano: se guarda fuera del hilo principal, esperando como mucho medio segundo a que
+                // llegue a disco (si la sincronización tiene el candado, la pantalla no se congela esperándola).
+                Lifecycle.Event.ON_STOP -> vm.saveNow(waitMillis = 500)
                 else -> Unit
             }
         }
