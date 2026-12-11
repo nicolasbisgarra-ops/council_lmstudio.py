@@ -53,6 +53,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Prueba de rendimiento (Ajustes › General). No cambia de tamaño al girar: la prueba sigue corriendo. -->
+        <activity
+            android:name=".bench.BenchmarkActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:label="Prueba de rendimiento" />
+
         <!-- Solo para compartir la imagen de lo copiado con el lazo (portapapeles); nada sale del equipo. -->
         <provider
             android:name="androidx.core.content.FileProvider"
