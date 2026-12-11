@@ -118,7 +118,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
     // Modelos .litertlm: LiteRT-LM puede usar el NPU (QNN en Snapdragon, NeuroPilot en Dimensity), la GPU o la CPU.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
     // Solo el chat de revisión: LaTeX nativo (Canvas), sin WebView ni red.
     implementation("ru.noties:jlatexmath-android:0.2.0")
     // QR para vincular dispositivos (escanear con la cámara y dibujar el código). Todo local, sin servicios.

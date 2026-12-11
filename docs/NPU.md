@@ -1,6 +1,6 @@
 # NPU con LiteRT-LM (S24 Ultra y Tab S11)
 
-Trazo carga modelos `.litertlm` con LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android` 0.20.1, que pide
+Trazo carga modelos `.litertlm` con LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android` 0.18.1, que pide
 Kotlin 2.4). El orden es **NPU → GPU → CPU**: si el NPU no arranca, se pasa a la GPU, y si la GPU falla o cerró la
 app antes (`BackendGuard`), a la CPU. La prueba de rendimiento prueba cada `.litertlm` en los tres motores por
 separado y anota cuál corrió de verdad (`backend_used`) y por qué falló un motor (`load_note`).
