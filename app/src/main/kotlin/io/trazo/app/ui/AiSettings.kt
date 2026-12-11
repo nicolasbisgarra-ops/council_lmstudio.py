@@ -88,7 +88,7 @@ internal fun AiSettingsPage() {
             val existing = store.settings.value.profiles.firstOrNull { it.provider == AiProvider.ON_DEVICE && it.model == model.id }
             val profile = existing ?: store.newProfile(AiProvider.ON_DEVICE).copy(
                 name = model.modelFile.nameWithoutExtension.substringBeforeLast('-'), model = model.id,
-                localTextOnly = model.modelFile.extension.lowercase() in setOf("task", "litertlm"),
+                localTextOnly = model.modelFile.extension.equals("task", true),
             )
             store.save(profile)
             store.select(profile.id)

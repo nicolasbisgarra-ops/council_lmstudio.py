@@ -62,7 +62,7 @@ class LocalModelStore(context: Context) {
         mutex.withLock {
             val source = sourceMetadata(uri)
             val extension = localModelExtension(source.name)?.takeIf { it in MODEL_EXTENSIONS }
-                ?: throw IllegalArgumentException("Formato no compatible. Importá un modelo MediaPipe .task, GGUF .gguf o LiteRT-LM .litertlm.")
+                ?: throw IllegalArgumentException("Formato no compatible. Importá un modelo MediaPipe .task o GGUF .gguf.")
             val modelId = UUID.randomUUID().toString()
             val stem = safeModelStem(source.name.substringBeforeLast('.', source.name))
             val destination = File(directory, "$stem-$modelId.$extension")
@@ -91,7 +91,7 @@ class LocalModelStore(context: Context) {
      * The caller must supply a pinned Hugging Face revision or a SHA256 digest.
      */
     suspend fun download(request: ModelDownloadRequest): LocalModel = withContext(Dispatchers.IO) {
-        require(localModelExtension(request.fileName) in MODEL_EXTENSIONS) { "Solo .task, .gguf o .litertlm se seleccionan como modelos." }
+        require(localModelExtension(request.fileName) in MODEL_EXTENSIONS) { "Solo .task o .gguf se seleccionan como modelos." }
         mutex.withLock {
             try {
                 val ctx = currentCoroutineContext()
@@ -221,7 +221,7 @@ class LocalModelStore(context: Context) {
 
     private fun scan(): List<LocalModel> = directory.listFiles()
         .orEmpty()
-        .filter { it.isFile && localModelExtension(it.name) in MODEL_EXTENSIONS }
+        .filter { it.isFile && localModelExtension(it.name) in setOf("task", "gguf") }
         .sortedBy { it.name.lowercase() }
         .map { file ->
             val id = file.nameWithoutExtension
@@ -306,7 +306,6 @@ class LocalModelStore(context: Context) {
     private fun headerError(extension: String): String = when (extension) {
         "gguf" -> "El archivo no tiene el encabezado GGUF esperado."
         "task" -> "El archivo no parece un contenedor .task de MediaPipe (ZIP o FlatBuffer TFL3)."
-        "litertlm" -> "El archivo no parece un modelo .litertlm de LiteRT-LM."
         "mmproj" -> "El proyector no tiene el encabezado GGUF esperado."
         else -> "El formato del modelo no es compatible."
     }
@@ -320,21 +319,19 @@ class LocalModelStore(context: Context) {
         private const val BYTES_PER_GIB = 1024L * 1024L * 1024L
         private const val MAX_MODEL_BYTES = 8L * BYTES_PER_GIB
         private const val RESERVED_FREE_BYTES = 32L * 1024L * 1024L
-        private val MODEL_EXTENSIONS = setOf("task", "gguf", "litertlm")
+        private val MODEL_EXTENSIONS = setOf("task", "gguf")
     }
 
     private fun projectorKey(modelId: String) = "projector_$modelId"
 }
 
 internal fun localModelExtension(fileName: String): String? =
-    fileName.substringAfterLast('.', "").lowercase().takeIf { it in setOf("task", "gguf", "litertlm", "mmproj") }
+    fileName.substringAfterLast('.', "").lowercase().takeIf { it in setOf("task", "gguf", "mmproj") }
 
 internal fun hasValidModelHeader(extension: String, header: ByteArray): Boolean = when (extension.lowercase()) {
     "gguf", "mmproj" -> header.startsWith(byteArrayOf(0x47, 0x47, 0x55, 0x46))
     "task" -> header.startsWith(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) ||
         (header.size >= 8 && header.copyOfRange(4, 8).contentEquals(byteArrayOf(0x54, 0x46, 0x4c, 0x33)))
-    // LiteRT-LM: empieza con «LITERTLM».
-    "litertlm" -> header.startsWith("LITERTLM".toByteArray(Charsets.US_ASCII))
     else -> false
 }
 

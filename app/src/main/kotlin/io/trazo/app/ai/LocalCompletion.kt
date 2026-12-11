@@ -11,8 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Adapts the app's imported local model catalog to the Android-independent AI completion API.
- * AiProfile.model stores the LocalModelStore ID. .gguf uses llama.cpp; .task uses MediaPipe;
- * .litertlm uses LiteRT-LM (NPU, GPU o CPU).
+ * AiProfile.model stores the LocalModelStore ID. .gguf uses llama.cpp; .task uses MediaPipe.
  */
 class LocalCompletion(context: Context) : OnDeviceCompletion, Closeable {
     private val appContext = context.applicationContext
@@ -59,7 +58,6 @@ class LocalCompletion(context: Context) : OnDeviceCompletion, Closeable {
                 when (kind) {
                     EngineKind.LLAMA_CPP -> LlamaCppInference(acquireModelLease = { requested -> store.acquireModelLease(requested.id) })
                     EngineKind.MEDIAPIPE -> MediaPipeLocalInference(appContext) { requested -> store.acquireModelLease(requested.id) }
-                    EngineKind.LITERT_LM -> LiteRtLmInference(appContext) { requested -> store.acquireModelLease(requested.id) }
                 }
             }
         } ?: error("No se pudo crear el motor local.")
@@ -68,19 +66,17 @@ class LocalCompletion(context: Context) : OnDeviceCompletion, Closeable {
         }
     }
 
-    private enum class EngineKind { LLAMA_CPP, MEDIAPIPE, LITERT_LM }
+    private enum class EngineKind { LLAMA_CPP, MEDIAPIPE }
 
     private fun LocalInference.matches(kind: EngineKind): Boolean = when (kind) {
         EngineKind.LLAMA_CPP -> this is LlamaCppInference
         EngineKind.MEDIAPIPE -> this is MediaPipeLocalInference
-        EngineKind.LITERT_LM -> this is LiteRtLmInference
     }
 
     private fun engineKind(model: LocalModel): EngineKind =
         when (model.modelFile.extension.lowercase()) {
             "gguf" -> EngineKind.LLAMA_CPP
             "task" -> EngineKind.MEDIAPIPE
-            "litertlm" -> EngineKind.LITERT_LM
             else -> throw IllegalArgumentException(
                 "Formato de modelo local no compatible: ${model.modelFile.extension}",
             )
