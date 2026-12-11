@@ -84,6 +84,10 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // llama.cpp trae una variante de CPU por generación de núcleo ARM (i8mm, SVE2…) y elige la mejor al
+        // arrancar leyendo la carpeta de bibliotecas: necesita que estén extraídas en disco (no dentro del APK).
+        // Lo mismo piden los runtimes del NPU (QNN, NeuroPilot) que LiteRT-LM busca en nativeLibraryDir.
+        jniLibs.useLegacyPackaging = true
     }
 }
 

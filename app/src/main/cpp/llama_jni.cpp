@@ -3,13 +3,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -26,6 +29,51 @@ struct Engine {
     int32_t context_tokens = 0;
     std::atomic<bool> cancelled{false};
 };
+
+std::once_flag g_backend_once;
+std::string g_backend_dir;
+
+/**
+ * Carga los backends una sola vez. En arm64 cada variante del backend de CPU es una biblioteca aparte
+ * (libggml-cpu-android_armv*.so) en la carpeta de bibliotecas nativas de la app: ggml prueba cuáles
+ * soporta el procesador y se queda con la mejor.
+ */
+void ensure_backends(JNIEnv * env, jstring native_lib_dir) {
+    std::string dir;
+    if (native_lib_dir != nullptr) {
+        const char * chars = env->GetStringUTFChars(native_lib_dir, nullptr);
+        if (chars != nullptr) {
+            dir = chars;
+            env->ReleaseStringUTFChars(native_lib_dir, chars);
+        }
+    }
+    std::call_once(g_backend_once, [&dir] {
+        g_backend_dir = dir;
+#ifdef TRAZO_GGML_DL
+        if (!dir.empty()) ggml_backend_load_all_from_path(dir.c_str());
+        else ggml_backend_load_all();
+#endif
+        llama_backend_init();
+    });
+}
+
+std::string json_escape(const std::string & value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) out += ' ';
+                else out += c;
+        }
+    }
+    return out;
+}
 
 void log_error(const std::string & message) {
     __android_log_write(ANDROID_LOG_ERROR, kTag, message.c_str());
@@ -273,16 +321,59 @@ std::string generate_locked(JNIEnv * env, Engine * engine, const std::string & s
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_trazo_app_ai_LlamaCppInference_nativeCreate(JNIEnv *, jobject) {
-    static std::once_flag backend_once;
-    std::call_once(backend_once, [] { llama_backend_init(); });
+Java_io_trazo_app_ai_LlamaCppInference_nativeCreate(JNIEnv * env, jobject, jstring native_lib_dir) {
+    ensure_backends(env, native_lib_dir);
     return reinterpret_cast<jlong>(new Engine());
+}
+
+/**
+ * Qué backends cargó ggml y qué instrucciones usa la CPU (dotprod, i8mm, SVE...), como JSON, para el
+ * informe de la prueba de rendimiento.
+ */
+extern "C" JNIEXPORT jstring JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeBackendInfo(JNIEnv * env, jclass, jstring native_lib_dir) {
+    ensure_backends(env, native_lib_dir);
+    std::string out = "{\"dynamic\":";
+#ifdef TRAZO_GGML_DL
+    out += "true";
+#else
+    out += "false";
+#endif
+    out += ",\"dir\":\"" + json_escape(g_backend_dir) + "\",\"backends\":[";
+    const size_t regs = ggml_backend_reg_count();
+    for (size_t i = 0; i < regs; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        if (i > 0) out += ",";
+        out += "{\"name\":\"" + json_escape(ggml_backend_reg_name(reg)) + "\",\"features\":{";
+        auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features"));
+        if (get_features != nullptr) {
+            bool first = true;
+            for (ggml_backend_feature * f = get_features(reg); f != nullptr && f->name != nullptr; ++f) {
+                if (!first) out += ",";
+                first = false;
+                out += "\"" + json_escape(f->name) + "\":\"" + json_escape(f->value != nullptr ? f->value : "") + "\"";
+            }
+        }
+        out += "}}";
+    }
+    out += "],\"devices\":[";
+    const size_t devs = ggml_backend_dev_count();
+    for (size_t i = 0; i < devs; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (i > 0) out += ",";
+        out += "{\"name\":\"" + json_escape(ggml_backend_dev_name(dev)) + "\",\"description\":\"" +
+               json_escape(ggml_backend_dev_description(dev)) + "\"}";
+    }
+    out += "],\"system\":\"" + json_escape(llama_print_system_info()) + "\"}";
+    return env->NewStringUTF(out.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_io_trazo_app_ai_LlamaCppInference_nativeLoad(JNIEnv * env, jobject, jlong handle,
                                                    jstring model_path, jstring projector_path,
-                                                   jint context_tokens) {
+                                                   jint context_tokens, jint threads,
+                                                   jboolean flash_attention) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine == nullptr) return env->NewStringUTF("El motor llama.cpp no está inicializado.");
     UtfChars model_chars(env, model_path);
@@ -303,9 +394,11 @@ Java_io_trazo_app_ai_LlamaCppInference_nativeLoad(JNIEnv * env, jobject, jlong h
     context_params.n_batch = kDecodeBatch;
     context_params.n_ubatch = kDecodeBatch;
     const int processors = static_cast<int>(std::thread::hardware_concurrency());
-    context_params.n_threads = std::max(2, std::min(4, processors > 2 ? processors - 1 : 2));
+    // Kotlin elige los hilos según el equipo (ver DeviceProfile); 0 = el valor anterior, prudente.
+    const int fallback = std::max(2, std::min(4, processors > 2 ? processors - 1 : 2));
+    context_params.n_threads = threads > 0 ? std::min(static_cast<int>(threads), std::max(1, processors)) : fallback;
     context_params.n_threads_batch = context_params.n_threads;
-    context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    context_params.flash_attn_type = flash_attention ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     engine->context = llama_init_from_model(engine->model, context_params);
     if (engine->context == nullptr) {
         unload_locked(engine);
@@ -402,4 +495,82 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_trazo_app_ai_LlamaCppInference_nativeCancel(JNIEnv *, jobject, jlong handle) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine != nullptr) engine->cancelled.store(true, std::memory_order_relaxed);
+}
+
+/** Cambia los hilos del contexto cargado sin recargar el modelo (según la temperatura, por ejemplo). */
+extern "C" JNIEXPORT void JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeSetThreads(JNIEnv *, jobject, jlong handle, jint threads) {
+    auto * engine = reinterpret_cast<Engine *>(handle);
+    if (engine == nullptr || threads <= 0) return;
+    std::lock_guard<std::mutex> guard(engine->mutex);
+    if (engine->context != nullptr) llama_set_n_threads(engine->context, threads, threads);
+}
+
+/**
+ * Medición al estilo de llama-bench: procesa [n_prompt] tokens de relleno (lectura del pedido) y genera
+ * [n_gen] tokens de a uno (escritura de la respuesta). Devuelve [ms del pedido, ms del token 1, ms del token 2, ...].
+ * Los tokens son pseudoaleatorios con semilla fija: el resultado no depende de la plantilla de chat.
+ */
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeBenchmark(JNIEnv * env, jobject, jlong handle,
+                                                        jint n_prompt, jint n_gen, jint threads) {
+    auto * engine = reinterpret_cast<Engine *>(handle);
+    if (engine == nullptr) {
+        throw_java(env, "java/lang/IllegalStateException", "El motor llama.cpp no está inicializado.");
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> guard(engine->mutex);
+    if (engine->model == nullptr || engine->context == nullptr) {
+        throw_java(env, "java/lang/IllegalStateException", "Primero cargue un modelo GGUF válido.");
+        return nullptr;
+    }
+    if (n_prompt < 0 || n_gen < 0 || n_prompt + n_gen + 1 > engine->context_tokens) {
+        throw_java(env, "java/lang/IllegalArgumentException", "La medición no entra en el contexto cargado.");
+        return nullptr;
+    }
+    using clock = std::chrono::steady_clock;
+    auto ms_since = [](clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(clock::now() - start).count();
+    };
+    try {
+        if (threads > 0) llama_set_n_threads(engine->context, threads, threads);
+        const llama_vocab * vocab = llama_model_get_vocab(engine->model);
+        const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+        std::mt19937 rng(1234);
+        std::uniform_int_distribution<int32_t> pick(0, std::max(1, n_vocab - 1));
+        llama_memory_clear(llama_get_memory(engine->context), true);
+
+        std::vector<double> out;
+        out.reserve(static_cast<size_t>(n_gen) + 1);
+        std::vector<llama_token> tokens(static_cast<size_t>(std::max(1, static_cast<int>(n_prompt))));
+        tokens[0] = llama_vocab_bos(vocab) >= 0 ? llama_vocab_bos(vocab) : pick(rng);
+        for (size_t i = 1; i < tokens.size(); ++i) tokens[i] = pick(rng);
+
+        const auto prompt_start = clock::now();
+        if (n_prompt > 0 && !decode_prompt(engine, tokens)) {
+            return env->NewDoubleArray(0);
+        }
+        llama_synchronize(engine->context);
+        out.push_back(n_prompt > 0 ? ms_since(prompt_start) : 0.0);
+
+        for (int32_t i = 0; i < n_gen; ++i) {
+            if (engine->cancelled.load(std::memory_order_relaxed)) break;
+            llama_token next = pick(rng);
+            const auto token_start = clock::now();
+            llama_batch batch = llama_batch_get_one(&next, 1);
+            if (llama_decode(engine->context, batch) != 0) {
+                throw std::runtime_error("llama_decode falló durante la medición.");
+            }
+            llama_synchronize(engine->context);
+            out.push_back(ms_since(token_start));
+        }
+        llama_memory_clear(llama_get_memory(engine->context), true);
+        jdoubleArray result = env->NewDoubleArray(static_cast<jsize>(out.size()));
+        if (result != nullptr) env->SetDoubleArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+        return result;
+    } catch (const std::exception & error) {
+        log_error(error.what());
+        throw_java(env, "java/lang/IllegalStateException", error.what());
+        return nullptr;
+    }
 }

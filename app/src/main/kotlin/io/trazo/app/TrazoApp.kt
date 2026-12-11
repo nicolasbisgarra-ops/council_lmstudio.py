@@ -33,6 +33,7 @@ class TrazoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReportHandlerInstaller.install(crashReports, appVersionName())
+        io.trazo.app.perf.PerfTuning.init(this)
         val images = java.io.File(filesDir, "images")
         io.trazo.app.image.ImagePainter.dir = images
         // El repositorio (con la biblioteca de patrones) se arma ya, fuera del hilo principal: la pantalla de

@@ -7,6 +7,9 @@ set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON CACHE BOOL "" FORCE)
 
 project(trazo_llama_jni LANGUAGES C CXX)
 
+# Las variantes del backend de CPU se compilan como MODULE: también llevan la alineación de 16 KB.
+string(APPEND CMAKE_MODULE_LINKER_FLAGS " -Wl,-z,max-page-size=16384")
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -18,15 +21,26 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     # source archive; the regular ARM CPU backend remains enabled without it.
     set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
     set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+    # Una variante del backend de CPU por familia de procesador (armv8.0 ... armv9.2). Al arrancar,
+    # ggml elige la mejor que soporta el equipo: en el S24 Ultra (Snapdragon 8 Gen 3) y la Tab S11
+    # (Dimensity 9400+) usa las instrucciones dotprod, i8mm (MATMUL_INT8) y SVE2, que aceleran mucho
+    # los modelos cuantizados. Un teléfono viejo sigue funcionando con la variante básica.
+    set(TRAZO_GGML_DL ON)
+    set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
 elseif(ANDROID_ABI STREQUAL "x86_64")
     set(GGML_SYSTEM_ARCH "x86" CACHE STRING "" FORCE)
     set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
     set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+    # Emulador: un solo backend de CPU, enlazado directamente.
+    set(TRAZO_GGML_DL OFF)
+    set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
 else()
     message(FATAL_ERROR "Unsupported Android ABI for llama.cpp: ${ANDROID_ABI}")
 endif()
 
-message(STATUS "llama.cpp Android ABI=${ANDROID_ABI}; arch=${GGML_SYSTEM_ARCH}; CPU backend enabled; KleidiAI=${GGML_CPU_KLEIDIAI}; OpenMP=${GGML_OPENMP}")
+message(STATUS "llama.cpp Android ABI=${ANDROID_ABI}; arch=${GGML_SYSTEM_ARCH}; CPU variants=${GGML_CPU_ALL_VARIANTS}; KleidiAI=${GGML_CPU_KLEIDIAI}; OpenMP=${GGML_OPENMP}")
 
 include(FetchContent)
 
@@ -43,7 +57,6 @@ set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
-set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 
@@ -63,4 +76,8 @@ target_include_directories(trazo_llama PRIVATE
     ${llama_cpp_SOURCE_DIR}/tools/mtmd
 )
 target_compile_options(trazo_llama PRIVATE -fexceptions -frtti)
-target_link_libraries(trazo_llama PRIVATE llama mtmd android log)
+target_include_directories(trazo_llama PRIVATE ${llama_cpp_SOURCE_DIR}/ggml/include)
+if(TRAZO_GGML_DL)
+    target_compile_definitions(trazo_llama PRIVATE TRAZO_GGML_DL=1)
+endif()
+target_link_libraries(trazo_llama PRIVATE llama mtmd ggml ggml-base android log)
