@@ -27,7 +27,9 @@ MediaTek (dic 2026).
   Si el calor baja los hilos, el pool se arma de nuevo con la cantidad nueva.
 - **Calentamiento al cargar:** un paso vacío al cargar el modelo lee los pesos del disco a la memoria, así la
   primera respuesta no paga esa espera. La carga tarda un poco más; la primera respuesta, menos.
-- **Tinta:** al apoyar el lápiz, Trazo le avisa al sistema (ADPF, Android 13+) que viene trabajo en el hilo de la
+- **Tinta:** mientras el lápiz está apoyado, Trazo le informa al sistema (ADPF, Android 12+) cuánto tarda en cada
+  cuadro el trabajo de tinta del hilo de la interfaz, contra un presupuesto de un tercio del cuadro. Si se pasa,
+  el sistema sube la frecuencia o lo lleva a un núcleo grande.
   interfaz, para que suba la frecuencia o use un núcleo grande antes de que se note.
 - **Guardado:** el hilo que escribe a disco corre con prioridad de fondo, para no quitarle tiempo al dibujo.
 
@@ -44,4 +46,5 @@ MediaTek (dic 2026).
   calentamiento). Cada una informa carga, primer pedido en frío, velocidad de lectura y escritura, y el
   tiempo de cada token (p50 y p99).
 - Tinta en pantalla: una corrida igual a la de 2.500 trazos pero sin el aviso de CPU (`_noboost`), para ver
-  si el aviso cambia los cuadros lentos. `cpu_boost_supported` dice si el equipo aceptó el aviso.
+  si el aviso cambia los cuadros lentos. `cpu_boost_supported` dice si el equipo aceptó la sesión y
+  `cpu_boost_reports` cuántos cuadros se informaron.

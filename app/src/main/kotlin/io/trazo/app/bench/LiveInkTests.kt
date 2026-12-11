@@ -74,7 +74,7 @@ class LiveInkTest(
     private val baseStrokes: Int,
     private val mix: InkMix,
     private val incremental: Boolean,
-    /** Pedirle más CPU al sistema al apoyar el lápiz (ADPF). Apagado solo para comparar. */
+    /** Informarle al sistema el trabajo de tinta de cada cuadro (ADPF). Apagado solo para comparar. */
     private val boost: Boolean = true,
 ) : BenchTest(
     "ink_live_${layout.name.lowercase()}_${baseStrokes}_${mix.name.lowercase()}_${if (incremental) "inc" else "full"}" + if (boost) "" else "_noboost",
@@ -204,7 +204,8 @@ class LiveInkTest(
         } finally {
             frames.stop()
             withContext(Dispatchers.Main) {
-                r.metrics["cpu_boost_hints_sent"] = view.inkBoost?.hintsSent ?: 0
+                r.metrics["cpu_boost_reports"] = view.inkBoost?.reports ?: 0
+                r.metrics["cpu_boost_budget_ms"] = view.inkBoost?.budgetMs
                 view.perfListener = null
                 host.hideView()
             }

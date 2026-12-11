@@ -538,7 +538,8 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /**
-     * Pedirle al sistema más CPU al apoyar el lápiz (ADPF). La prueba de rendimiento lo compara apagado.
+     * Informarle al sistema el trabajo de tinta de cada cuadro mientras hay contacto (ADPF), para que suba la
+     * CPU a tiempo. La prueba de rendimiento lo compara apagado.
      */
     var frameBoost: Boolean = true
 
@@ -655,14 +656,26 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
+    /** Mide cuánto tarda cada toque para la sesión de [inkBoost] mientras hay contacto. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val boost = inkBoost?.takeIf { frameBoost } ?: return super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> boost.contactStarted()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> boost.contactEnded()
+        }
+        val started = System.nanoTime()
+        try {
+            return super.dispatchTouchEvent(event)
+        } finally {
+            boost.touchHandled(System.nanoTime() - started)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val c = controller ?: return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                io.trazo.app.data.InkProbe.contact(true)
-                if (frameBoost) inkBoost?.contactStarted()
-            }
+            MotionEvent.ACTION_DOWN -> io.trazo.app.data.InkProbe.contact(true)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> io.trazo.app.data.InkProbe.contact(false)
         }
         // EditorViewModel can reset this shared mutable viewport on page navigation before
@@ -945,6 +958,7 @@ class InkCanvasView @JvmOverloads constructor(
             val elapsed = System.nanoTime() - started
             io.trazo.app.data.InkProbe.drawn(elapsed, controller?.page?.strokes?.size ?: -1)
             perfListener?.onDrawNanos(elapsed)
+            if (frameBoost) inkBoost?.frameDrawn(elapsed)
         }
     }
 
