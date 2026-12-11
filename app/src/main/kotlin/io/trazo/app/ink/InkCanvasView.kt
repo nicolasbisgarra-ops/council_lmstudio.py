@@ -537,8 +537,19 @@ class InkCanvasView @JvmOverloads constructor(
         invalidateContent()
     }
 
+    /**
+     * Informarle al sistema el trabajo de tinta de cada cuadro mientras hay contacto (ADPF), para que suba la
+     * CPU a tiempo. La prueba de rendimiento lo compara apagado.
+     */
+    var frameBoost: Boolean = true
+
+    /** Se crea al conectarse a la ventana, en el hilo de la interfaz. */
+    var inkBoost: io.trazo.app.perf.InkFrameBoost? = null
+        private set
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (inkBoost == null) inkBoost = runCatching { io.trazo.app.perf.InkFrameBoost(context, display) }.getOrNull()
         controller?.let { it.removeListener(listener); it.addListener(listener) }
         invalidateContent()
     }
@@ -548,8 +559,15 @@ class InkCanvasView @JvmOverloads constructor(
         cancelContact()
         controller?.removeListener(listener)
         cache?.recycle(); cache = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { dryNode?.discardDisplayList(); dryNodeValid = false }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            dryNode?.discardDisplayList(); dryTailNode?.discardDisplayList(); dryMathNode?.discardDisplayList()
+            dryNodeValid = false
+            dryNodeMath = DRY_MATH_STALE
+            dryBase = emptyArray()
+            layerScale = 0f
+        }
         inkOverlay?.recycle(); inkOverlay = null; inkOverlayVersion = -1L
+        inkBoost?.close(); inkBoost = null
         super.onDetachedFromWindow()
     }
 
@@ -636,6 +654,21 @@ class InkCanvasView @JvmOverloads constructor(
                 removeCallbacks(penClickDone)
                 postDelayed(penClickDone, PEN_CLICK_WAIT_MS)
             }
+        }
+    }
+
+    /** Mide cuánto tarda cada toque para la sesión de [inkBoost] mientras hay contacto. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val boost = inkBoost?.takeIf { frameBoost } ?: return super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> boost.contactStarted()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> boost.contactEnded()
+        }
+        val started = System.nanoTime()
+        try {
+            return super.dispatchTouchEvent(event)
+        } finally {
+            boost.touchHandled(System.nanoTime() - started)
         }
     }
 
@@ -923,7 +956,10 @@ class InkCanvasView @JvmOverloads constructor(
             drawContent(canvas)
         } finally {
             canvas.restoreToCount(saved)
-            io.trazo.app.data.InkProbe.drawn(System.nanoTime() - started, controller?.page?.strokes?.size ?: -1)
+            val elapsed = System.nanoTime() - started
+            io.trazo.app.data.InkProbe.drawn(elapsed, controller?.page?.strokes?.size ?: -1)
+            perfListener?.onDrawNanos(elapsed)
+            if (frameBoost) inkBoost?.frameDrawn(elapsed)
         }
     }
 
@@ -1043,46 +1079,171 @@ class InkCanvasView @JvmOverloads constructor(
     // Capa seca en la GPU (API 29+): la hoja se graba una vez como lista de dibujo en coordenadas de la hoja y
     // en cada cuadro solo cambia la matriz. Mover o hacer zoom ya no vuelve a pintar ni subir un bitmap de
     // pantalla completa, y escribir solo dibuja la tinta húmeda encima: así se sostienen los 120 Hz.
+    //
+    // Son tres listas, dibujadas en orden: la base (papel, imágenes y la tinta hasta cierto trazo), la cola (los
+    // trazos escritos después) y las cuentas. Al terminar un trazo solo se regraba la cola: con 2.500 trazos en la
+    // hoja, soltar el lápiz ya no regraba los 2.500 (ver [DryAppend]). El orden final es el mismo de siempre.
     private var dryNode: android.graphics.RenderNode? = null
+    private var dryTailNode: android.graphics.RenderNode? = null
+    private var dryMathNode: android.graphics.RenderNode? = null
     private var dryNodeValid = false
     private var dryNodeVersion = -1L
-    private var dryNodeMath: List<InkStroke> = emptyList()
+    private var dryNodeMath: List<InkStroke> = DRY_MATH_STALE
+    private var dryBase: Array<InkStroke?> = emptyArray()
+    private var dryBaseCount = 0
+    private var dryTailCount = 0
+    private var dryImages: List<Any?> = emptyList()
+    private var dryPaper: Any? = null
+    private var dryColors: Any? = null
+
+    // Capa como textura (ver [DryLayer]): rectángulo de la hoja y escala con que se pintó la base; 0 = sin textura.
+    private var layerRect = DocRect(0f, 0f, 0f, 0f)
+    private var layerScale = 0f
+    private var layerSeenScale = 0f
+    private var layerScaleChangedAt = 0L
+    private val visibleRect = RectF()
+
+    private fun newDryNode(name: String) = android.graphics.RenderNode(name).also { it.setClipToBounds(false) }
+
+    private fun visibleDocRect(): DocRect {
+        visibleRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        screenToDoc.mapRect(visibleRect)
+        return DocRect(visibleRect.left, visibleRect.top, visibleRect.right, visibleRect.bottom)
+    }
+
+    /** Toda el área donde puede haber tinta (3×3 hojas), más la sombra de la hoja. */
+    private fun layerLimit(): DocRect {
+        val b = canvasBounds()
+        return DocRect(b.left - 8f, b.top - 8f, b.right + 8f, b.bottom + 8f)
+    }
+
+    /**
+     * Con textura: si lo visible salió de ella o el zoom cambió mucho (o hace un rato), se marca para repintar.
+     * Si está borrosa por el zoom pero todavía no toca, pide otro cuadro para cuando la vista quede quieta.
+     */
+    private fun checkDryLayer() {
+        if (!rasterDryLayer || layerScale <= 0f) return
+        val now = SystemClock.uptimeMillis()
+        val cur = pxPerUnit
+        if (cur != layerSeenScale) { layerSeenScale = cur; layerScaleChangedAt = now }
+        val since = now - layerScaleChangedAt
+        val gesturing = navigating || scaleDetector.isInProgress
+        if (DryLayer.needsRebuild(layerRect, layerScale, visibleDocRect(), layerLimit(), cur, since, gesturing)) {
+            dryNodeValid = false
+        } else if (DryLayer.blurry(cur, layerScale)) {
+            // Un cuadro más cuando la vista lleve [DryLayer.SETTLE_MS] quieta, para repintarla nítida.
+            postInvalidateDelayed(max(1L, DryLayer.SETTLE_MS - since + 1))
+        }
+    }
 
     private fun drawDryNode(canvas: Canvas): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated) return false
         val c = controller
-        val version = c?.page?.version ?: -1L
+        val page = c?.page
+        val version = page?.version ?: -1L
         val math = c?.mathResults.orEmpty()
-        val node = dryNode ?: android.graphics.RenderNode("trazo-dry").also {
-            it.setClipToBounds(false)
-            dryNode = it
-        }
+        val node = dryNode ?: newDryNode("trazo-dry").also { dryNode = it }
+        val tail = dryTailNode ?: newDryNode("trazo-dry-tail").also { dryTailNode = it }
+        val mathNode = dryMathNode ?: newDryNode("trazo-dry-math").also { dryMathNode = it }
         // El borde de la hoja oscura se dibuja fuera de la lista (en pantalla): así hacer zoom no regraba toda la
         // hoja en cada cuadro, que era lo que trababa el zoom con dos dedos.
         val w = max(1, kotlin.math.ceil(pageWidth.toDouble()).toInt())
         val h = max(1, kotlin.math.ceil(pageHeight.toDouble()).toInt())
-        val sized = node.width == w && node.height == h
-        if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion || math !== dryNodeMath) {
+        checkDryLayer()
+        // Con textura la base mide lo que la textura; sin ella, la hoja. Cambiar de modo obliga a regrabar.
+        val sized = if (layerScale > 0f) rasterDryLayer && node.width == layerPxW && node.height == layerPxH
+        else !rasterDryLayer && node.width == w && node.height == h
+        if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion) {
             val recordStart = System.nanoTime()
-            node.setPosition(0, 0, w, h)
-            val cc = node.beginRecording()
-            try {
-                if (mode == Mode.NOTEBOOK && paperColors.shadow != 0) cc.drawRect(4f, 6f, pageWidth + 4f, pageHeight + 6f, shadowPaint)
-                PaperPainter.draw(cc, paper, pageWidth, pageHeight, paperColors)
-                c?.page?.images?.takeIf { it.isNotEmpty() }?.let { ImagePainter.draw(cc, it, paperColors.dark) }
-                c?.page?.allInk?.let { StrokePainter.drawAll(cc, it, paperColors.dark) }
-                StrokePainter.drawInkOnly(cc, math, paperColors.dark)
-            } finally {
-                node.endRecording()
+            val ink = page?.allInk.orEmpty()
+            // Sin formas, allInk es la lista de trazos tal cual (los nuevos van al final).
+            val appendOnly = incrementalDryLayer && dryNodeValid && sized && node.hasDisplayList() &&
+                page != null && ink === page.strokes && paper === dryPaper && paperColors === dryColors &&
+                sameImages(page.images) && DryAppend.canAppend(dryBase, dryBaseCount, ink)
+            if (appendOnly) {
+                tail.setPosition(0, 0, w, h)
+                val tc = tail.beginRecording()
+                try {
+                    StrokePainter.drawInkOnly(tc, ink.subList(dryBaseCount, ink.size), paperColors.dark)
+                } finally {
+                    tail.endRecording()
+                }
+                dryTailCount = ink.size - dryBaseCount
+                perfListener?.onDryRecorded(System.nanoTime() - recordStart, false, dryTailCount)
+            } else {
+                val plan = if (rasterDryLayer) DryLayer.plan(visibleDocRect(), pxPerUnit, width, height, layerLimit()) else null
+                if (plan != null) {
+                    node.setPosition(0, 0, plan.pxW, plan.pxH)
+                    layerRect = plan.rect
+                    layerScale = plan.scale
+                    layerPxW = plan.pxW
+                    layerPxH = plan.pxH
+                    layerSeenScale = pxPerUnit
+                } else {
+                    node.setPosition(0, 0, w, h)
+                    layerScale = 0f
+                }
+                // La textura se vuelve a pintar solo cuando cambia esta lista, no al mover ni al hacer zoom.
+                node.setUseCompositingLayer(plan != null, null)
+                val cc = node.beginRecording()
+                try {
+                    if (plan != null) {
+                        cc.scale(plan.scale, plan.scale)
+                        cc.translate(-plan.rect.left, -plan.rect.top)
+                    }
+                    if (mode == Mode.NOTEBOOK && paperColors.shadow != 0) cc.drawRect(4f, 6f, pageWidth + 4f, pageHeight + 6f, shadowPaint)
+                    PaperPainter.draw(cc, paper, pageWidth, pageHeight, paperColors)
+                    page?.images?.takeIf { it.isNotEmpty() }?.let { ImagePainter.draw(cc, it, paperColors.dark) }
+                    if (ink.isNotEmpty()) StrokePainter.drawAll(cc, ink, paperColors.dark)
+                } finally {
+                    node.endRecording()
+                }
+                tail.discardDisplayList()
+                dryBase = arrayOfNulls<InkStroke>(ink.size).also { a -> for (i in ink.indices) a[i] = ink[i] }
+                dryBaseCount = ink.size
+                dryTailCount = 0
+                dryImages = page?.images?.toList().orEmpty()
+                dryPaper = paper
+                dryColors = paperColors
+                // Los colores pudieron cambiar (tema): las cuentas se vuelven a grabar también.
+                dryNodeMath = DRY_MATH_STALE
+                perfListener?.onDryRecorded(System.nanoTime() - recordStart, true, ink.size)
+                traceDryRecord(System.nanoTime() - recordStart, page?.allInk, page?.images?.size ?: 0)
             }
             dryNodeVersion = version
-            dryNodeMath = math
             dryNodeValid = true
-            traceDryRecord(System.nanoTime() - recordStart, c?.page?.allInk, c?.page?.images?.size ?: 0)
+        }
+        if (math !== dryNodeMath || !mathNode.hasDisplayList() || mathNode.width != w || mathNode.height != h) {
+            mathNode.setPosition(0, 0, w, h)
+            val mc = mathNode.beginRecording()
+            try {
+                StrokePainter.drawInkOnly(mc, math, paperColors.dark)
+            } finally {
+                mathNode.endRecording()
+            }
+            dryNodeMath = math
         }
         canvas.save()
-        canvas.concat(docToScreen)
-        canvas.drawRenderNode(node)
+        if (layerScale > 0f) {
+            if (DryLayer.exact(pxPerUnit, layerScale)) {
+                // En reposo, 1:1 y en píxeles enteros: la textura se copia sin filtrar (nítida).
+                val (lx, ly) = documentToScreen(layerRect.left, layerRect.top)
+                canvas.translate(lx.roundToInt().toFloat(), ly.roundToInt().toFloat())
+            } else {
+                canvas.concat(docToScreen)
+                canvas.translate(layerRect.left, layerRect.top)
+                canvas.scale(1f / layerScale, 1f / layerScale)
+            }
+            canvas.drawRenderNode(node)
+            canvas.restore()
+            canvas.save()
+            canvas.concat(docToScreen)
+        } else {
+            canvas.concat(docToScreen)
+            canvas.drawRenderNode(node)
+        }
+        if (dryTailCount > 0 && tail.hasDisplayList()) canvas.drawRenderNode(tail)
+        if (math.isNotEmpty()) canvas.drawRenderNode(mathNode)
         canvas.restore()
         if (mode == Mode.NOTEBOOK && paperColors.border != 0) {
             // Mismo borde que antes (1,5 dp en pantalla); ahora queda encima de la tinta, solo en el filo de la hoja.
@@ -1094,6 +1255,12 @@ class InkCanvasView @JvmOverloads constructor(
         }
         // La capa raster ya no hace falta: se libera su memoria.
         cache?.let { it.recycle(); cache = null; cacheValid = false }
+        return true
+    }
+
+    private fun sameImages(images: List<Any?>): Boolean {
+        if (images.size != dryImages.size) return false
+        for (i in images.indices) if (images[i] !== dryImages[i]) return false
         return true
     }
 
@@ -1182,8 +1349,25 @@ class InkCanvasView @JvmOverloads constructor(
         canvas.drawBitmap(bmp, 0f, 0f, null)
     }
 
+    /** Para la prueba de rendimiento: mide cada cuadro y cada grabado de la hoja. Null en uso normal. */
+    var perfListener: InkPerfListener? = null
+
+    /** Grabar solo los trazos nuevos al escribir (encendido); la prueba de rendimiento lo apaga para comparar. */
+    var incrementalDryLayer: Boolean = true
+        set(value) { field = value; invalidateContent() }
+
+    /**
+     * Tinta ya escrita pintada una vez en una textura de la GPU (encendido); apagado se vuelve a mandar la lista de
+     * dibujo entera en cada cuadro. La prueba de rendimiento lo apaga para comparar.
+     */
+    var rasterDryLayer: Boolean = true
+        set(value) { field = value; invalidateContent() }
+    private var layerPxW = 0
+    private var layerPxH = 0
+
     companion object {
         const val TAG = "trazo_ink_canvas"
+        private val DRY_MATH_STALE: List<InkStroke> = ArrayList()
         private const val INVALID = -1
         private const val PALM_WINDOW_MS = 500L
         private const val FLAG_CANCELED = 0x20

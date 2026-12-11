@@ -12,3 +12,7 @@ captures/
 
 __pycache__/
 *.pyc
+
+# Bibliotecas del NPU (licencia del fabricante): no van al repositorio
+/npu-libs/
+/build/npu-work/

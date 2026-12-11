@@ -8,6 +8,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Bibliotecas nativas que lleva el APK. Los teléfonos (el S24 y cualquier Android de 64 bits) usan arm64-v8a;
+// x86_64 solo sirve para emuladores en una PC y duplicaba llama.cpp y MediaPipe: era la mitad del APK.
+// Para un emulador x86_64: ./gradlew :app:assembleDebug -Ptrazo.abis=arm64-v8a,x86_64 (así lo hace el CI).
+val trazoAbis: Set<String> = providers.gradleProperty("trazo.abis").orNull
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+    ?.takeIf { it.isNotEmpty() }
+    ?: setOf("arm64-v8a")
+
 android {
     namespace = "io.trazo.app"
     compileSdk = 35
@@ -20,7 +28,7 @@ android {
         versionName = "0.2.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += setOf("arm64-v8a", "x86_64")
+            abiFilters += trazoAbis
         }
         externalNativeBuild {
             cmake {
@@ -76,6 +84,17 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // llama.cpp trae una variante de CPU por generación de núcleo ARM (i8mm, SVE2…) y elige la mejor al
+        // arrancar leyendo la carpeta de bibliotecas: necesita que estén extraídas en disco (no dentro del APK).
+        // Lo mismo piden los runtimes del NPU (QNN, NeuroPilot) que LiteRT-LM busca en nativeLibraryDir.
+        jniLibs.useLegacyPackaging = true
+    }
+
+    // NPU: las bibliotecas del fabricante (Qualcomm QAIRT/QNN, despacho de LiteRT para Qualcomm o MediaTek) no
+    // están en el repositorio porque tienen licencia propia. Quien las tenga las pone en una carpeta con
+    // subcarpeta arm64-v8a/ y compila con -Ptrazo.npuLibs=<carpeta>. Sin eso la app usa GPU y CPU. Ver docs/NPU.md.
+    providers.gradleProperty("trazo.npuLibs").orNull?.let { dir ->
+        sourceSets.getByName("main").jniLibs.srcDir(dir)
     }
 }
 
@@ -98,6 +117,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
+    // Modelos .litertlm: LiteRT-LM puede usar el NPU (QNN en Snapdragon, NeuroPilot en Dimensity), la GPU o la CPU.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
     // Solo el chat de revisión: LaTeX nativo (Canvas), sin WebView ni red.
     implementation("ru.noties:jlatexmath-android:0.2.0")
     // QR para vincular dispositivos (escanear con la cámara y dibujar el código). Todo local, sin servicios.

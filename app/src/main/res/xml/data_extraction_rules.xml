@@ -5,11 +5,21 @@
         <include domain="sharedpref" path="." />
         <exclude domain="sharedpref" path="trazo_ai_keys.xml" />
         <exclude domain="file" path="sync/" />
+        <!-- Modelos de IA locales (varios GB, se vuelven a bajar) y registros de diagnóstico: no entran en la
+             copia. Con ellos se pasaba el tope de 25 MB de la copia en la nube y Android dejaba de respaldar
+             los cuadernos. -->
+        <exclude domain="file" path="local_models/" />
+        <exclude domain="file" path="diag/" />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="." />
         <include domain="sharedpref" path="." />
         <exclude domain="sharedpref" path="trazo_ai_keys.xml" />
         <exclude domain="file" path="sync/" />
+        <!-- Modelos de IA locales (varios GB, se vuelven a bajar) y registros de diagnóstico: no entran en la
+             copia. Con ellos se pasaba el tope de 25 MB de la copia en la nube y Android dejaba de respaldar
+             los cuadernos. -->
+        <exclude domain="file" path="local_models/" />
+        <exclude domain="file" path="diag/" />
     </device-transfer>
 </data-extraction-rules>

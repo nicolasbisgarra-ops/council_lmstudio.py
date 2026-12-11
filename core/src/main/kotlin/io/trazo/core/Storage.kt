@@ -289,6 +289,62 @@ object TrazoFormat {
     fun encodeNotebook(n: Notebook): String =
         json.encodeToString(NotebookFile.serializer(), NotebookFile(schemaVersion = SCHEMA_VERSION, notebook = n))
 
+    /**
+     * El cuaderno escrito de a una hoja en [out] (mismo formato que [encodeNotebook]), con las hojas codificadas en
+     * paralelo en todos los núcleos: no arma el texto entero en memoria.
+     */
+    fun writeNotebook(n: Notebook, out: Appendable) = writeLazy(LazyNotebook.of(n), out)
+
+    /**
+     * Lee un cuaderno de a pedazos desde [input], sin armar el archivo entero en memoria: cada hoja queda fija
+     * como su texto. Si el archivo no tiene la forma esperada lo lee entero como [decodeLazy].
+     */
+    fun readLazy(input: InputStream): LazyNotebook {
+        val parts = NotebookStream.split(input) ?: throw IllegalArgumentException("Unexpected notebook layout")
+        val text = parts.skeleton
+        val scan = JsonSpans(text)
+        val root = scan.members(0)
+        checkRoot(text, root)
+        val nb = root.getValue("\"notebook\"")
+        val meta = json.decodeFromString(NotebookMeta.serializer(), text.substring(nb.first, nb.last + 1))
+        val slots = parts.pages.map { pageText -> PageSlot.frozen(pageId(pageText), pageText) }
+        return LazyNotebook(
+            meta.id, meta.name, slots, meta.paper, meta.createdAt, meta.updatedAt, meta.lastPage,
+            meta.coverKind, meta.coverImage, meta.folderId,
+        )
+    }
+
+    /** Todas las hojas decodificadas, en paralelo en todos los núcleos (cada hoja es independiente). */
+    fun materialize(n: LazyNotebook): Notebook {
+        val pages = parallelMap(n.slots) { it.page() }
+        return Notebook(n.id, n.name, pages, n.paper, n.createdAt, n.updatedAt, n.lastPage, n.coverKind, n.coverImage, n.folderId)
+    }
+
+    private fun pageId(pageText: String): String {
+        val r = JsonSpans(pageText).members(0).getValue("\"id\"")
+        return json.decodeFromString(String.serializer(), pageText.substring(r.first, r.last + 1))
+    }
+
+    private fun checkRoot(text: String, root: Map<String, IntRange>) {
+        root["\"format\""]?.let { r ->
+            val format = json.decodeFromString(String.serializer(), text.substring(r.first, r.last + 1))
+            if (format != FORMAT) throw UnsupportedSchemaException("Expected $FORMAT, got $format")
+        }
+        root["\"schemaVersion\""]?.let { r ->
+            val version = text.substring(r.first, r.last + 1).trim().toInt()
+            if (version > SCHEMA_VERSION) throw UnsupportedSchemaException("Schema $version is newer than $SCHEMA_VERSION")
+        }
+    }
+
+    /**
+     * [transform] de cada elemento, en orden, repartido en todos los núcleos. Con un solo elemento (o un solo
+     * núcleo) no crea tareas.
+     */
+    internal fun <T, R> parallelMap(items: List<T>, transform: (T) -> R): List<R> {
+        if (items.size < 2 || Runtime.getRuntime().availableProcessors() < 2) return items.map(transform)
+        return items.parallelStream().map { transform(it) }.collect(java.util.stream.Collectors.toList())
+    }
+
     fun decodeNotebook(text: String): Notebook {
         val root = migrate(json.parseToJsonElement(text).jsonObject, FORMAT)
         return json.decodeFromJsonElement(NotebookFile.serializer(), root).notebook
@@ -310,7 +366,15 @@ object TrazoFormat {
         val meta = json.encodeToString(NotebookMeta.serializer(), NotebookMeta(n.id, n.name, n.paper, n.createdAt, n.updatedAt, n.lastPage, n.coverKind, n.coverImage, n.folderId))
         out.append("{\"format\":\"").append(FORMAT).append("\",\"schemaVersion\":").append(SCHEMA_VERSION.toString()).append(",\"notebook\":")
         out.append(meta, 0, meta.length - 1).append(",\"pages\":[")
-        n.slots.forEachIndexed { i, slot -> if (i > 0) out.append(','); out.append(slot.json()) }
+        // Las hojas cargadas se codifican en paralelo, de a tandas del tamaño de los núcleos: así solo hay unas
+        // pocas hojas como texto a la vez. Las fijas ya son texto y se copian.
+        val window = maxOf(1, Runtime.getRuntime().availableProcessors())
+        var i = 0
+        while (i < n.slots.size) {
+            val chunk = n.slots.subList(i, minOf(n.slots.size, i + window))
+            val texts = if (chunk.count { it.isLoaded } > 1) parallelMap(chunk) { it.json() } else chunk.map { it.json() }
+            for (t in texts) { if (i > 0) out.append(','); out.append(t); i++ }
+        }
         out.append("]}}")
     }
 
@@ -331,14 +395,7 @@ object TrazoFormat {
     private fun splitLazy(text: String): LazyNotebook {
         val scan = JsonSpans(text)
         val root = scan.members(0)
-        root["\"format\""]?.let { r ->
-            val format = json.decodeFromString(String.serializer(), text.substring(r.first, r.last + 1))
-            if (format != FORMAT) throw UnsupportedSchemaException("Expected $FORMAT, got $format")
-        }
-        root["\"schemaVersion\""]?.let { r ->
-            val version = text.substring(r.first, r.last + 1).trim().toInt()
-            if (version > SCHEMA_VERSION) throw UnsupportedSchemaException("Schema $version is newer than $SCHEMA_VERSION")
-        }
+        checkRoot(text, root)
         val nb = root.getValue("\"notebook\"")
         val members = scan.members(nb.first)
         val pages = members.getValue("\"pages\"")

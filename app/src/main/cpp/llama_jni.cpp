@@ -1,15 +1,20 @@
 #include <android/log.h>
 #include <jni.h>
+#include <sched.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -25,7 +30,106 @@ struct Engine {
     mtmd_context * multimodal = nullptr;
     int32_t context_tokens = 0;
     std::atomic<bool> cancelled{false};
+    /** Núcleos para los hilos de cálculo (vacío = los que elija el sistema). */
+    std::vector<int> cpus;
+    /** Usar hilos persistentes (ggml_threadpool) en vez de crearlos en cada token. */
+    bool persistent_pool = true;
+    ggml_threadpool * pool = nullptr;
+    int32_t pool_threads = 0;
+    std::vector<int> pool_cpus;
+    int32_t threads = 0;
 };
+
+/** ggml_threadpool_new/free del backend de CPU: con GGML_BACKEND_DL viven en la variante cargada. */
+struct PoolApi {
+    decltype(ggml_threadpool_new) * create = nullptr;
+    decltype(ggml_threadpool_free) * destroy = nullptr;
+};
+
+PoolApi pool_api() {
+    static PoolApi api = [] {
+        PoolApi a;
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (cpu == nullptr) return a;
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu);
+        if (reg == nullptr) return a;
+        a.create = reinterpret_cast<decltype(a.create)>(ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+        a.destroy = reinterpret_cast<decltype(a.destroy)>(ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+        if (a.create == nullptr || a.destroy == nullptr) a = PoolApi{};
+        return a;
+    }();
+    return api;
+}
+
+/**
+ * Fija el hilo actual a [cpus] mientras dura el objeto y después lo deja como estaba. El hilo que llama a
+ * llama_decode también calcula (es el hilo 0 de ggml), así que tiene que estar en los mismos núcleos.
+ */
+class ScopedAffinity {
+public:
+    explicit ScopedAffinity(const std::vector<int> & cpus) {
+        if (cpus.empty()) return;
+        CPU_ZERO(&before_);
+        if (sched_getaffinity(0, sizeof(before_), &before_) != 0) return;
+        cpu_set_t want;
+        CPU_ZERO(&want);
+        for (int c : cpus) if (c >= 0 && c < CPU_SETSIZE) CPU_SET(c, &want);
+        active_ = sched_setaffinity(0, sizeof(want), &want) == 0;
+    }
+    ~ScopedAffinity() {
+        if (active_) sched_setaffinity(0, sizeof(before_), &before_);
+    }
+    ScopedAffinity(const ScopedAffinity &) = delete;
+    ScopedAffinity & operator=(const ScopedAffinity &) = delete;
+private:
+    cpu_set_t before_{};
+    bool active_ = false;
+};
+
+std::once_flag g_backend_once;
+std::string g_backend_dir;
+
+/**
+ * Carga los backends una sola vez. En arm64 cada variante del backend de CPU es una biblioteca aparte
+ * (libggml-cpu-android_armv*.so) en la carpeta de bibliotecas nativas de la app: ggml prueba cuáles
+ * soporta el procesador y se queda con la mejor.
+ */
+void ensure_backends(JNIEnv * env, jstring native_lib_dir) {
+    std::string dir;
+    if (native_lib_dir != nullptr) {
+        const char * chars = env->GetStringUTFChars(native_lib_dir, nullptr);
+        if (chars != nullptr) {
+            dir = chars;
+            env->ReleaseStringUTFChars(native_lib_dir, chars);
+        }
+    }
+    std::call_once(g_backend_once, [&dir] {
+        g_backend_dir = dir;
+#ifdef TRAZO_GGML_DL
+        if (!dir.empty()) ggml_backend_load_all_from_path(dir.c_str());
+        else ggml_backend_load_all();
+#endif
+        llama_backend_init();
+    });
+}
+
+std::string json_escape(const std::string & value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) out += ' ';
+                else out += c;
+        }
+    }
+    return out;
+}
 
 void log_error(const std::string & message) {
     __android_log_write(ANDROID_LOG_ERROR, kTag, message.c_str());
@@ -60,14 +164,96 @@ void unload_locked(Engine * engine) {
         engine->multimodal = nullptr;
     }
     if (engine->context != nullptr) {
+        llama_detach_threadpool(engine->context);
         llama_free(engine->context);
         engine->context = nullptr;
+    }
+    if (engine->pool != nullptr) {
+        PoolApi api = pool_api();
+        if (api.destroy != nullptr) api.destroy(engine->pool);
+        engine->pool = nullptr;
+        engine->pool_threads = 0;
+        engine->pool_cpus.clear();
     }
     if (engine->model != nullptr) {
         llama_model_free(engine->model);
         engine->model = nullptr;
     }
     engine->context_tokens = 0;
+}
+
+/**
+ * Deja el contexto con [threads] hilos en los núcleos de engine->cpus. Con el pool persistente, los hilos
+ * se crean una vez (no en cada token, como hace ggml sin pool) y esperan el próximo paso girando un
+ * momento en vez de dormirse. Si el pool no se puede crear, sigue como antes.
+ */
+void apply_threads_locked(Engine * engine, int32_t threads) {
+    if (engine->context == nullptr || threads <= 0) return;
+    engine->threads = threads;
+    if (engine->persistent_pool) {
+        if (engine->pool != nullptr && (engine->pool_threads != threads || engine->pool_cpus != engine->cpus)) {
+            llama_detach_threadpool(engine->context);
+            pool_api().destroy(engine->pool);
+            engine->pool = nullptr;
+            engine->pool_threads = 0;
+            engine->pool_cpus.clear();
+        }
+        PoolApi api = pool_api();
+        if (engine->pool == nullptr && api.create != nullptr) {
+            ggml_threadpool_params params = ggml_threadpool_params_default(threads);
+            for (int c : engine->cpus) if (c >= 0 && c < GGML_MAX_N_THREADS) params.cpumask[c] = true;
+            params.strict_cpu = false; // cada hilo puede moverse entre los núcleos elegidos
+            params.prio = GGML_SCHED_PRIO_NORMAL;
+            {
+                // El hilo que crea el pool también queda fijado por ggml: que sea en estos núcleos y vuelva.
+                ScopedAffinity scope(engine->cpus);
+                engine->pool = api.create(&params);
+            }
+            if (engine->pool != nullptr) {
+                engine->pool_threads = threads;
+                engine->pool_cpus = engine->cpus;
+                llama_attach_threadpool(engine->context, engine->pool, nullptr);
+            }
+        }
+    } else if (engine->pool != nullptr) {
+        llama_detach_threadpool(engine->context);
+        pool_api().destroy(engine->pool);
+        engine->pool = nullptr;
+        engine->pool_threads = 0;
+        engine->pool_cpus.clear();
+    }
+    llama_set_n_threads(engine->context, threads, threads);
+}
+
+/**
+ * Un paso de cálculo vacío al cargar (como llama-cli): lee los pesos del disco a la memoria y deja todo
+ * listo, así la primera respuesta no paga esa espera.
+ */
+void warmup_locked(Engine * engine) {
+    if (engine->context == nullptr || engine->model == nullptr) return;
+    if (!llama_model_has_decoder(engine->model) || llama_model_has_encoder(engine->model)) return;
+    const llama_vocab * vocab = llama_model_get_vocab(engine->model);
+    std::vector<llama_token> tokens;
+    if (llama_vocab_bos(vocab) != LLAMA_TOKEN_NULL) tokens.push_back(llama_vocab_bos(vocab));
+    if (llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL) tokens.push_back(llama_vocab_eos(vocab));
+    if (tokens.empty()) tokens.push_back(0);
+    ScopedAffinity scope(engine->cpus);
+    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
+    llama_decode(engine->context, batch);
+    llama_memory_clear(llama_get_memory(engine->context), true);
+    llama_synchronize(engine->context);
+    llama_perf_context_reset(engine->context);
+}
+
+std::vector<int> int_array(JNIEnv * env, jintArray array) {
+    std::vector<int> out;
+    if (array == nullptr) return out;
+    const jsize n = env->GetArrayLength(array);
+    out.resize(static_cast<size_t>(n));
+    if (n > 0) env->GetIntArrayRegion(array, 0, n, reinterpret_cast<jint *>(out.data()));
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
 }
 
 std::string token_piece(const llama_vocab * vocab, llama_token token) {
@@ -273,24 +459,80 @@ std::string generate_locked(JNIEnv * env, Engine * engine, const std::string & s
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_trazo_app_ai_LlamaCppInference_nativeCreate(JNIEnv *, jobject) {
-    static std::once_flag backend_once;
-    std::call_once(backend_once, [] { llama_backend_init(); });
+Java_io_trazo_app_ai_LlamaCppInference_nativeCreate(JNIEnv * env, jobject, jstring native_lib_dir) {
+    ensure_backends(env, native_lib_dir);
     return reinterpret_cast<jlong>(new Engine());
+}
+
+/**
+ * Qué backends cargó ggml y qué instrucciones usa la CPU (dotprod, i8mm, SVE...), como JSON, para el
+ * informe de la prueba de rendimiento.
+ */
+extern "C" JNIEXPORT jstring JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeBackendInfo(JNIEnv * env, jclass, jstring native_lib_dir) {
+    ensure_backends(env, native_lib_dir);
+    std::string out = "{\"dynamic\":";
+#ifdef TRAZO_GGML_DL
+    out += "true";
+#else
+    out += "false";
+#endif
+#ifdef TRAZO_NATIVE_BUILD_TYPE
+    out += ",\"build_type\":\"" TRAZO_NATIVE_BUILD_TYPE "\"";
+#endif
+#ifdef NDEBUG
+    out += ",\"ndebug\":true";
+#else
+    out += ",\"ndebug\":false";
+#endif
+    out += std::string(",\"threadpool_api\":") + (pool_api().create != nullptr ? "true" : "false");
+    out += ",\"dir\":\"" + json_escape(g_backend_dir) + "\",\"backends\":[";
+    const size_t regs = ggml_backend_reg_count();
+    for (size_t i = 0; i < regs; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        if (i > 0) out += ",";
+        out += "{\"name\":\"" + json_escape(ggml_backend_reg_name(reg)) + "\",\"features\":{";
+        auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features"));
+        if (get_features != nullptr) {
+            bool first = true;
+            for (ggml_backend_feature * f = get_features(reg); f != nullptr && f->name != nullptr; ++f) {
+                if (!first) out += ",";
+                first = false;
+                out += "\"" + json_escape(f->name) + "\":\"" + json_escape(f->value != nullptr ? f->value : "") + "\"";
+            }
+        }
+        out += "}}";
+    }
+    out += "],\"devices\":[";
+    const size_t devs = ggml_backend_dev_count();
+    for (size_t i = 0; i < devs; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (i > 0) out += ",";
+        out += "{\"name\":\"" + json_escape(ggml_backend_dev_name(dev)) + "\",\"description\":\"" +
+               json_escape(ggml_backend_dev_description(dev)) + "\"}";
+    }
+    out += "],\"system\":\"" + json_escape(llama_print_system_info()) + "\"}";
+    return env->NewStringUTF(out.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_io_trazo_app_ai_LlamaCppInference_nativeLoad(JNIEnv * env, jobject, jlong handle,
                                                    jstring model_path, jstring projector_path,
-                                                   jint context_tokens) {
+                                                   jint context_tokens, jint threads,
+                                                   jboolean flash_attention, jintArray cpus,
+                                                   jboolean persistent_pool, jboolean warmup) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine == nullptr) return env->NewStringUTF("El motor llama.cpp no está inicializado.");
     UtfChars model_chars(env, model_path);
     UtfChars projector_chars(env, projector_path);
     if (model_chars.get() == nullptr) return env->NewStringUTF("La ruta del GGUF está vacía.");
 
+    std::vector<int> wanted_cpus = int_array(env, cpus);
     std::lock_guard<std::mutex> guard(engine->mutex);
     unload_locked(engine);
+    engine->cpus = wanted_cpus;
+    engine->persistent_pool = persistent_pool == JNI_TRUE;
     llama_model_params model_params = llama_model_default_params();
     model_params.n_gpu_layers = 0; // CPU-only path; do not claim GPU acceleration.
     engine->model = llama_model_load_from_file(model_chars.get(), model_params);
@@ -303,15 +545,18 @@ Java_io_trazo_app_ai_LlamaCppInference_nativeLoad(JNIEnv * env, jobject, jlong h
     context_params.n_batch = kDecodeBatch;
     context_params.n_ubatch = kDecodeBatch;
     const int processors = static_cast<int>(std::thread::hardware_concurrency());
-    context_params.n_threads = std::max(2, std::min(4, processors > 2 ? processors - 1 : 2));
+    // Kotlin elige los hilos según el equipo (ver DeviceProfile); 0 = el valor anterior, prudente.
+    const int fallback = std::max(2, std::min(4, processors > 2 ? processors - 1 : 2));
+    context_params.n_threads = threads > 0 ? std::min(static_cast<int>(threads), std::max(1, processors)) : fallback;
     context_params.n_threads_batch = context_params.n_threads;
-    context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    context_params.flash_attn_type = flash_attention ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     engine->context = llama_init_from_model(engine->model, context_params);
     if (engine->context == nullptr) {
         unload_locked(engine);
         return env->NewStringUTF("No se pudo asignar memoria para el contexto del GGUF.");
     }
     engine->context_tokens = static_cast<int32_t>(llama_n_ctx(engine->context));
+    apply_threads_locked(engine, context_params.n_threads);
 
     if (projector_chars.get() != nullptr && projector_chars.get()[0] != '\0') {
         mtmd_context_params multimodal_params = mtmd_context_params_default();
@@ -324,6 +569,7 @@ Java_io_trazo_app_ai_LlamaCppInference_nativeLoad(JNIEnv * env, jobject, jlong h
             return env->NewStringUTF("No se pudo abrir el proyector mmproj para este GGUF.");
         }
     }
+    if (warmup == JNI_TRUE) warmup_locked(engine);
     return nullptr;
 }
 
@@ -367,6 +613,7 @@ Java_io_trazo_app_ai_LlamaCppInference_nativeGenerate(JNIEnv * env, jobject, jlo
         return nullptr;
     }
     try {
+        ScopedAffinity scope(engine->cpus);
         const std::string output = generate_locked(
             env, engine, system_chars.get() == nullptr ? "" : system_chars.get(),
             prompt_chars.get(), image, max_tokens, callback);
@@ -402,4 +649,86 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_trazo_app_ai_LlamaCppInference_nativeCancel(JNIEnv *, jobject, jlong handle) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine != nullptr) engine->cancelled.store(true, std::memory_order_relaxed);
+}
+
+/** Cambia los hilos del contexto cargado sin recargar el modelo (según la temperatura, por ejemplo). */
+extern "C" JNIEXPORT void JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeSetThreads(JNIEnv * env, jobject, jlong handle, jint threads,
+                                                         jintArray cpus) {
+    auto * engine = reinterpret_cast<Engine *>(handle);
+    if (engine == nullptr || threads <= 0) return;
+    std::vector<int> wanted_cpus = int_array(env, cpus);
+    std::lock_guard<std::mutex> guard(engine->mutex);
+    engine->cpus = wanted_cpus;
+    apply_threads_locked(engine, threads);
+}
+
+/**
+ * Medición al estilo de llama-bench: procesa [n_prompt] tokens de relleno (lectura del pedido) y genera
+ * [n_gen] tokens de a uno (escritura de la respuesta). Devuelve [ms del pedido, ms del token 1, ms del token 2, ...].
+ * Los tokens son pseudoaleatorios con semilla fija: el resultado no depende de la plantilla de chat.
+ */
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_io_trazo_app_ai_LlamaCppInference_nativeBenchmark(JNIEnv * env, jobject, jlong handle,
+                                                        jint n_prompt, jint n_gen, jint threads) {
+    auto * engine = reinterpret_cast<Engine *>(handle);
+    if (engine == nullptr) {
+        throw_java(env, "java/lang/IllegalStateException", "El motor llama.cpp no está inicializado.");
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> guard(engine->mutex);
+    if (engine->model == nullptr || engine->context == nullptr) {
+        throw_java(env, "java/lang/IllegalStateException", "Primero cargue un modelo GGUF válido.");
+        return nullptr;
+    }
+    if (n_prompt < 0 || n_gen < 0 || n_prompt + n_gen + 1 > engine->context_tokens) {
+        throw_java(env, "java/lang/IllegalArgumentException", "La medición no entra en el contexto cargado.");
+        return nullptr;
+    }
+    using clock = std::chrono::steady_clock;
+    auto ms_since = [](clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(clock::now() - start).count();
+    };
+    try {
+        if (threads > 0) apply_threads_locked(engine, threads);
+        ScopedAffinity scope(engine->cpus);
+        const llama_vocab * vocab = llama_model_get_vocab(engine->model);
+        const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+        std::mt19937 rng(1234);
+        std::uniform_int_distribution<int32_t> pick(0, std::max(1, n_vocab - 1));
+        llama_memory_clear(llama_get_memory(engine->context), true);
+
+        std::vector<double> out;
+        out.reserve(static_cast<size_t>(n_gen) + 1);
+        std::vector<llama_token> tokens(static_cast<size_t>(std::max(1, static_cast<int>(n_prompt))));
+        tokens[0] = llama_vocab_bos(vocab) >= 0 ? llama_vocab_bos(vocab) : pick(rng);
+        for (size_t i = 1; i < tokens.size(); ++i) tokens[i] = pick(rng);
+
+        const auto prompt_start = clock::now();
+        if (n_prompt > 0 && !decode_prompt(engine, tokens)) {
+            return env->NewDoubleArray(0);
+        }
+        llama_synchronize(engine->context);
+        out.push_back(n_prompt > 0 ? ms_since(prompt_start) : 0.0);
+
+        for (int32_t i = 0; i < n_gen; ++i) {
+            if (engine->cancelled.load(std::memory_order_relaxed)) break;
+            llama_token next = pick(rng);
+            const auto token_start = clock::now();
+            llama_batch batch = llama_batch_get_one(&next, 1);
+            if (llama_decode(engine->context, batch) != 0) {
+                throw std::runtime_error("llama_decode falló durante la medición.");
+            }
+            llama_synchronize(engine->context);
+            out.push_back(ms_since(token_start));
+        }
+        llama_memory_clear(llama_get_memory(engine->context), true);
+        jdoubleArray result = env->NewDoubleArray(static_cast<jsize>(out.size()));
+        if (result != nullptr) env->SetDoubleArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+        return result;
+    } catch (const std::exception & error) {
+        log_error(error.what());
+        throw_java(env, "java/lang/IllegalStateException", error.what());
+        return nullptr;
+    }
 }
