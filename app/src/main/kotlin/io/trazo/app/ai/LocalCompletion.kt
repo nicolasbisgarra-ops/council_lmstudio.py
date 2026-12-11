@@ -57,7 +57,7 @@ class LocalCompletion(context: Context) : OnDeviceCompletion, Closeable {
             else {
                 previous?.close()
                 when (kind) {
-                    EngineKind.LLAMA_CPP -> LlamaCppInference { requested -> store.acquireModelLease(requested.id) }
+                    EngineKind.LLAMA_CPP -> LlamaCppInference(acquireModelLease = { requested -> store.acquireModelLease(requested.id) })
                     EngineKind.MEDIAPIPE -> MediaPipeLocalInference(appContext) { requested -> store.acquireModelLease(requested.id) }
                     EngineKind.LITERT_LM -> LiteRtLmInference(appContext) { requested -> store.acquireModelLease(requested.id) }
                 }
