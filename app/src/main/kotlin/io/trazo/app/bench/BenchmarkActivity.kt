@@ -257,7 +257,7 @@ class BenchmarkActivity : ComponentActivity(), BenchHost {
             Text("Prueba rápida (unos 8 minutos)")
         }
         Text(
-            "Para medir la IA, instalá antes los modelos en Ajustes › IA. Cada modelo instalado se prueba en todos los motores que el equipo tiene.",
+            "Para medir la IA, instalá antes los modelos en Ajustes › Modo IA › Modelos en la tableta. Cada modelo instalado se prueba en todos los motores que el equipo tiene.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
