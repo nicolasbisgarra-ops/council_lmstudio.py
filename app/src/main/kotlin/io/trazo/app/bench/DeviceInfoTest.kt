@@ -66,6 +66,7 @@ class DeviceInfoTest : BenchTest("device", "Equipo") {
         val libDir = PerfTuning.nativeLibraryDir
         r.metrics["app_native_libs"] = libDir?.let { File(it).list()?.sorted() }
         r.metrics["system_gpu_npu_libs"] = SYSTEM_LIBS.filter { File(it).exists() }
+        r.metrics["app_npu_libs"] = io.trazo.app.ai.LiteRtLmInference.npuLibraries(app.applicationInfo.nativeLibraryDir)
         r.metrics["broken_backends"] = BackendGuard.get(app).brokenKeys()
         r.metrics["installed_models"] = runCatching { LocalModelStore(app).models.value }.getOrDefault(emptyList()).map {
             linkedMapOf("file" to it.modelFile.name, "mb" to it.modelFile.length() / 1048576.0, "projector" to it.projectorFile?.name)

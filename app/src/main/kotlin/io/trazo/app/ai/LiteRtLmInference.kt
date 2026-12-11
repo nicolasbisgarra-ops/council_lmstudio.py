@@ -2,10 +2,13 @@ package io.trazo.app.ai
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend as LiteRtBackend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import io.trazo.app.perf.BackendGuard
 import io.trazo.app.perf.DeviceProfile
+import io.trazo.app.perf.PerfTuning
 import io.trazo.app.perf.SocFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,11 +70,8 @@ class LiteRtLmInference(
         require(model.modelFile.isFile && model.modelFile.extension.equals("litertlm", ignoreCase = true)) {
             "LiteRT-LM necesita un modelo local .litertlm válido."
         }
-        // Las instrucciones van al principio del mensaje (igual que con MediaPipe).
-        val input = buildString {
-            if (system.isNotBlank()) append("Instrucciones:\n").append(system.trim()).append("\n\n")
-            append("Solicitud:\n").append(prompt.trim())
-        }
+        // Las instrucciones van como instrucción de sistema de la conversación (la plantilla del modelo las ubica).
+        val config = ConversationConfig(systemInstruction = system.trim().takeIf { it.isNotEmpty() }?.let { Contents.of(it) })
         return mutex.withLock {
             withContext(Dispatchers.IO) {
                 val loaded = ensureLoaded(model)
@@ -83,8 +83,8 @@ class LiteRtLmInference(
                 activeJob = currentCoroutineContext()[Job]
                 try {
                     val out = StringBuilder()
-                    loaded.createConversation().use { conversation ->
-                        conversation.sendMessageAsync(input).collect { message ->
+                    loaded.createConversation(config).use { conversation ->
+                        conversation.sendMessageAsync(prompt.trim(), maxOutputToken = model.maxOutputTokens).collect { message ->
                             val piece = message.toString()
                             out.append(piece)
                             onPartial(piece)
@@ -163,7 +163,8 @@ class LiteRtLmInference(
     private fun toLiteRt(backend: Backend): LiteRtBackend = when (backend) {
         Backend.NPU -> LiteRtBackend.NPU(nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir)
         Backend.GPU -> LiteRtBackend.GPU()
-        Backend.CPU -> LiteRtBackend.CPU()
+        // En CPU, los mismos hilos que llama.cpp: los núcleos grandes, menos si el equipo está caliente.
+        Backend.CPU -> LiteRtBackend.CPU(threadCount = PerfTuning.llamaThreads())
     }
 
     private fun releaseLocked() {

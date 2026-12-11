@@ -89,6 +89,13 @@ android {
         // Lo mismo piden los runtimes del NPU (QNN, NeuroPilot) que LiteRT-LM busca en nativeLibraryDir.
         jniLibs.useLegacyPackaging = true
     }
+
+    // NPU: las bibliotecas del fabricante (Qualcomm QAIRT/QNN, despacho de LiteRT para Qualcomm o MediaTek) no
+    // están en el repositorio porque tienen licencia propia. Quien las tenga las pone en una carpeta con
+    // subcarpeta arm64-v8a/ y compila con -Ptrazo.npuLibs=<carpeta>. Sin eso la app usa GPU y CPU. Ver docs/NPU.md.
+    providers.gradleProperty("trazo.npuLibs").orNull?.let { dir ->
+        sourceSets.getByName("main").jniLibs.srcDir(dir)
+    }
 }
 
 kotlin {
@@ -110,6 +117,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
+    // Modelos .litertlm: LiteRT-LM puede usar el NPU (QNN en Snapdragon, NeuroPilot en Dimensity), la GPU o la CPU.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
     // Solo el chat de revisión: LaTeX nativo (Canvas), sin WebView ni red.
     implementation("ru.noties:jlatexmath-android:0.2.0")
     // QR para vincular dispositivos (escanear con la cámara y dibujar el código). Todo local, sin servicios.

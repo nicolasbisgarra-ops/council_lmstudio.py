@@ -37,7 +37,7 @@
         android:theme="@style/Theme.Trazo"
         android:usesCleartextTraffic="true">
 
-        <!-- IA en la GPU (OpenCL) con MediaPipe, y el NPU de Qualcomm más adelante: bibliotecas del sistema, opcionales. -->
+        <!-- IA en la GPU (OpenCL) y el NPU (Qualcomm) con LiteRT-LM y MediaPipe: bibliotecas del sistema, opcionales. -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />

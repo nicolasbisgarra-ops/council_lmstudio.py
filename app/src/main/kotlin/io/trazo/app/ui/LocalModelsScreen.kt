@@ -129,7 +129,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Icon(TrazoIcons.Import, contentDescription = null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (busy) "Importando…" else "Importar .task o .gguf")
+                Text(if (busy) "Importando…" else "Importar .task, .gguf o .litertlm")
             }
             OutlinedButton(
                 enabled = !busy && models.any { it.modelFile.extension.equals("gguf", ignoreCase = true) },
@@ -172,7 +172,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                         Icon(AiStarsIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("Todavía no hay modelos", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Elegí un archivo .task compatible con MediaPipe o un .gguf compatible con llama.cpp.",
+                            "Elegí un archivo .task (MediaPipe), un .gguf (llama.cpp) o un .litertlm (LiteRT-LM, puede usar el NPU).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -208,7 +208,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Hugging Face exige una revisión fija de 40 dígitos. Otras URL HTTPS necesitan SHA-256.")
                     OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL HTTPS") }, singleLine = true)
-                    OutlinedTextField(value = fileName, onValueChange = { fileName = it }, label = { Text("Nombre archivo .task, .gguf o .mmproj") }, singleLine = true)
+                    OutlinedTextField(value = fileName, onValueChange = { fileName = it }, label = { Text("Nombre archivo .task, .gguf, .litertlm o .mmproj") }, singleLine = true)
                     OutlinedTextField(value = digest, onValueChange = { digest = it }, label = { Text("SHA-256 opcional para Hugging Face fijo") }, singleLine = true)
                 }
             },

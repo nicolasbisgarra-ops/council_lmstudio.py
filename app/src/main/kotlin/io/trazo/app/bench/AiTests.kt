@@ -2,6 +2,7 @@ package io.trazo.app.bench
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import io.trazo.app.ai.LiteRtLmInference
 import io.trazo.app.ai.LlamaCppInference
 import io.trazo.app.ai.LocalModel
 import io.trazo.app.ai.MediaPipeLocalInference
@@ -200,6 +201,60 @@ class MediaPipeModelTest(private val model: LocalModel, private val backend: Med
     }
 }
 
+/**
+ * Un modelo .litertlm de LiteRT-LM en un motor (NPU, GPU o CPU). Anota el motor que de verdad corrió: si el NPU
+ * no arranca (faltan las bibliotecas del fabricante o el modelo no está compilado para este chip) queda FAILED con
+ * el motivo, y no se cae a otro motor.
+ */
+class LiteRtModelTest(private val model: LocalModel, private val backend: LiteRtLmInference.Backend) :
+    BenchTest("ai_litertlm_${model.id}_${backend.name.lowercase()}", "IA LiteRT-LM ${backend.name}: ${model.modelFile.name}") {
+    override val approxSeconds = 60
+
+    override suspend fun run(ctx: BenchContext, r: TestResult) {
+        model.describe(r)
+        r.params["backend_requested"] = backend.name
+        r.params["npu_libraries"] = LiteRtLmInference.npuLibraries(ctx.app.applicationInfo.nativeLibraryDir)
+        val key = "litertlm-${backend.name.lowercase()}"
+        if (BackendGuard.get(ctx.app).isBroken(key)) {
+            r.note("Este motor quedó marcado como roto en este equipo: ${BackendGuard.get(ctx.app).brokenNote(key)}")
+        }
+        val engine = LiteRtLmInference(ctx.app, forcedBackend = backend)
+        try {
+            ctx.progress("${model.modelFile.name}: cargando en $backend")
+            try {
+                engine.preload(model.copy(maxOutputTokens = 512))
+            } catch (failure: Throwable) {
+                r.status = TestStatus.FAILED
+                r.error = "No cargó en $backend: ${failure.cause?.message ?: failure.message}"
+                r.note(engine.lastLoadNote)
+                return
+            }
+            r.metrics["load_ms"] = engine.lastLoadMs
+            r.metrics["backend_used"] = engine.activeBackend?.name
+            r.metrics["load_note"] = engine.lastLoadNote
+            val first = ArrayList<Double>()
+            val total = ArrayList<Double>()
+            val decode = ArrayList<Double>()
+            repeat(ctx.pick(3, 1)) {
+                ctx.checkActive()
+                ctx.progress("${model.modelFile.name}: respuesta en $backend")
+                val g = timedGenerate { onPiece -> engine.generate(model.copy(maxOutputTokens = 512), BENCH_SYSTEM, BENCH_PROMPT, null, onPiece) }
+                first += g.firstMs
+                total += g.totalMs
+                // LiteRT-LM entrega aproximadamente un token por fragmento.
+                if (g.pieces > 1 && g.totalMs > g.firstMs) decode += (g.pieces - 1) / ((g.totalMs - g.firstMs) / 1000.0)
+                r.metrics["answer_pieces"] = g.pieces
+                r.metrics["answer_start"] = g.text.take(160)
+            }
+            r.series("first_token_ms", first)
+            r.series("total_ms", total)
+            r.series("decode_tps_approx", decode)
+        } finally {
+            engine.close()
+        }
+    }
+}
+
 /** Los modelos instalados en el equipo, para armar una prueba por modelo y backend. */
 internal fun installedModelTests(ctx: android.content.Context): List<BenchTest> {
     val models = runCatching { LocalModelStore(ctx).models.value }.getOrDefault(emptyList())
@@ -210,6 +265,7 @@ internal fun installedModelTests(ctx: android.content.Context): List<BenchTest> 
                 MediaPipeModelTest(m, MediaPipeLocalInference.Backend.CPU),
                 MediaPipeModelTest(m, MediaPipeLocalInference.Backend.GPU),
             )
+            "litertlm" -> LiteRtLmInference.Backend.entries.map { LiteRtModelTest(m, it) }
             else -> emptyList()
         }
     }
