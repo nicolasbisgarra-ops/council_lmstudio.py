@@ -40,7 +40,7 @@ NEURO_PILOT_SDK=/ruta/a/neuropilot   bash scripts/build-npu-libs.sh mediatek
   compilar pero fallar al cargar en el equipo.
 - MediaTek: el SDK NeuroPilot (de MediaTek, con su licencia) hace falta solo para compilar el despacho; en el
   equipo se usa el runtime del sistema.
-- Hace falta `bazel` o `bazelisk` en el PATH y unos 20 GB libres.
+- Hace falta `bazel` o `bazelisk` en el PATH, y bastante espacio libre para la caché de Bazel.
 
 `libQnnHtpV75Skel.so` es código del DSP Hexagon, no de ARM. La auditoría de la APK (`scripts/ci-abi-audit.py`)
 lo acepta solo con ese nombre y la arquitectura Hexagon, y lista cada biblioteca que la APK lleva, así en la
