@@ -564,6 +564,7 @@ class InkCanvasView @JvmOverloads constructor(
             dryNodeValid = false
             dryNodeMath = DRY_MATH_STALE
             dryBase = emptyArray()
+            layerScale = 0f
         }
         inkOverlay?.recycle(); inkOverlay = null; inkOverlayVersion = -1L
         inkBoost?.close(); inkBoost = null
@@ -1095,7 +1096,45 @@ class InkCanvasView @JvmOverloads constructor(
     private var dryPaper: Any? = null
     private var dryColors: Any? = null
 
+    // Capa como textura (ver [DryLayer]): rectángulo de la hoja y escala con que se pintó la base; 0 = sin textura.
+    private var layerRect = DocRect(0f, 0f, 0f, 0f)
+    private var layerScale = 0f
+    private var layerSeenScale = 0f
+    private var layerScaleChangedAt = 0L
+    private val visibleRect = RectF()
+
     private fun newDryNode(name: String) = android.graphics.RenderNode(name).also { it.setClipToBounds(false) }
+
+    private fun visibleDocRect(): DocRect {
+        visibleRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        screenToDoc.mapRect(visibleRect)
+        return DocRect(visibleRect.left, visibleRect.top, visibleRect.right, visibleRect.bottom)
+    }
+
+    /** Toda el área donde puede haber tinta (3×3 hojas), más la sombra de la hoja. */
+    private fun layerLimit(): DocRect {
+        val b = canvasBounds()
+        return DocRect(b.left - 8f, b.top - 8f, b.right + 8f, b.bottom + 8f)
+    }
+
+    /**
+     * Con textura: si lo visible salió de ella o el zoom cambió mucho (o hace un rato), se marca para repintar.
+     * Si está borrosa por el zoom pero todavía no toca, pide otro cuadro para cuando la vista quede quieta.
+     */
+    private fun checkDryLayer() {
+        if (!rasterDryLayer || layerScale <= 0f) return
+        val now = SystemClock.uptimeMillis()
+        val cur = pxPerUnit
+        if (cur != layerSeenScale) { layerSeenScale = cur; layerScaleChangedAt = now }
+        val since = now - layerScaleChangedAt
+        val gesturing = navigating || scaleDetector.isInProgress
+        if (DryLayer.needsRebuild(layerRect, layerScale, visibleDocRect(), layerLimit(), cur, since, gesturing)) {
+            dryNodeValid = false
+        } else if (DryLayer.blurry(cur, layerScale)) {
+            // Un cuadro más cuando la vista lleve [DryLayer.SETTLE_MS] quieta, para repintarla nítida.
+            postInvalidateDelayed(max(1L, DryLayer.SETTLE_MS - since + 1))
+        }
+    }
 
     private fun drawDryNode(canvas: Canvas): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated) return false
@@ -1110,7 +1149,10 @@ class InkCanvasView @JvmOverloads constructor(
         // hoja en cada cuadro, que era lo que trababa el zoom con dos dedos.
         val w = max(1, kotlin.math.ceil(pageWidth.toDouble()).toInt())
         val h = max(1, kotlin.math.ceil(pageHeight.toDouble()).toInt())
-        val sized = node.width == w && node.height == h
+        checkDryLayer()
+        // Con textura la base mide lo que la textura; sin ella, la hoja. Cambiar de modo obliga a regrabar.
+        val sized = if (layerScale > 0f) rasterDryLayer && node.width == layerPxW && node.height == layerPxH
+        else !rasterDryLayer && node.width == w && node.height == h
         if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion) {
             val recordStart = System.nanoTime()
             val ink = page?.allInk.orEmpty()
@@ -1129,9 +1171,26 @@ class InkCanvasView @JvmOverloads constructor(
                 dryTailCount = ink.size - dryBaseCount
                 perfListener?.onDryRecorded(System.nanoTime() - recordStart, false, dryTailCount)
             } else {
-                node.setPosition(0, 0, w, h)
+                val plan = if (rasterDryLayer) DryLayer.plan(visibleDocRect(), pxPerUnit, width, height, layerLimit()) else null
+                if (plan != null) {
+                    node.setPosition(0, 0, plan.pxW, plan.pxH)
+                    layerRect = plan.rect
+                    layerScale = plan.scale
+                    layerPxW = plan.pxW
+                    layerPxH = plan.pxH
+                    layerSeenScale = pxPerUnit
+                } else {
+                    node.setPosition(0, 0, w, h)
+                    layerScale = 0f
+                }
+                // La textura se vuelve a pintar solo cuando cambia esta lista, no al mover ni al hacer zoom.
+                node.setUseCompositingLayer(plan != null, null)
                 val cc = node.beginRecording()
                 try {
+                    if (plan != null) {
+                        cc.scale(plan.scale, plan.scale)
+                        cc.translate(-plan.rect.left, -plan.rect.top)
+                    }
                     if (mode == Mode.NOTEBOOK && paperColors.shadow != 0) cc.drawRect(4f, 6f, pageWidth + 4f, pageHeight + 6f, shadowPaint)
                     PaperPainter.draw(cc, paper, pageWidth, pageHeight, paperColors)
                     page?.images?.takeIf { it.isNotEmpty() }?.let { ImagePainter.draw(cc, it, paperColors.dark) }
@@ -1165,8 +1224,24 @@ class InkCanvasView @JvmOverloads constructor(
             dryNodeMath = math
         }
         canvas.save()
-        canvas.concat(docToScreen)
-        canvas.drawRenderNode(node)
+        if (layerScale > 0f) {
+            if (DryLayer.exact(pxPerUnit, layerScale)) {
+                // En reposo, 1:1 y en píxeles enteros: la textura se copia sin filtrar (nítida).
+                val (lx, ly) = documentToScreen(layerRect.left, layerRect.top)
+                canvas.translate(lx.roundToInt().toFloat(), ly.roundToInt().toFloat())
+            } else {
+                canvas.concat(docToScreen)
+                canvas.translate(layerRect.left, layerRect.top)
+                canvas.scale(1f / layerScale, 1f / layerScale)
+            }
+            canvas.drawRenderNode(node)
+            canvas.restore()
+            canvas.save()
+            canvas.concat(docToScreen)
+        } else {
+            canvas.concat(docToScreen)
+            canvas.drawRenderNode(node)
+        }
         if (dryTailCount > 0 && tail.hasDisplayList()) canvas.drawRenderNode(tail)
         if (math.isNotEmpty()) canvas.drawRenderNode(mathNode)
         canvas.restore()
@@ -1280,6 +1355,15 @@ class InkCanvasView @JvmOverloads constructor(
     /** Grabar solo los trazos nuevos al escribir (encendido); la prueba de rendimiento lo apaga para comparar. */
     var incrementalDryLayer: Boolean = true
         set(value) { field = value; invalidateContent() }
+
+    /**
+     * Tinta ya escrita pintada una vez en una textura de la GPU (encendido); apagado se vuelve a mandar la lista de
+     * dibujo entera en cada cuadro. La prueba de rendimiento lo apaga para comparar.
+     */
+    var rasterDryLayer: Boolean = true
+        set(value) { field = value; invalidateContent() }
+    private var layerPxW = 0
+    private var layerPxH = 0
 
     companion object {
         const val TAG = "trazo_ink_canvas"

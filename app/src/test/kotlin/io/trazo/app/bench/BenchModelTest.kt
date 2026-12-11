@@ -113,4 +113,13 @@ class BenchModelTest {
         assertEquals(listOf(64, 512, 4096), CacheTopologyTest.latencySteps(sizes, ns))
         assertEquals(emptyList<Int>(), CacheTopologyTest.latencySteps(emptyList(), DoubleArray(0)))
     }
+
+    @Test fun textReportPrintsArraysAsLists() {
+        assertEquals("[2, 3, 7]", BenchText.plain(intArrayOf(2, 3, 7)))
+        assertEquals("[1.50, 20.0]", BenchText.plain(doubleArrayOf(1.5, 20.0)))
+        assertEquals("[[1], [2, 3]]", BenchText.plain(arrayOf(intArrayOf(1), intArrayOf(2, 3))))
+        val r = TestResult("t", "Prueba").apply { metrics["cpus"] = intArrayOf(4, 5); metrics["map"] = mapOf("a" to mapOf("cpus" to intArrayOf(1))) }
+        val text = BenchText.of(r, emptyMap())
+        assertTrue(text, text.contains("cpus: [4, 5]") && text.contains("cpus=[1]") && !text.contains("[I@"))
+    }
 }

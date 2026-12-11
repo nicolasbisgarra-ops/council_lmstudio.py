@@ -68,9 +68,9 @@ object BenchText {
                 is Boolean -> if (v) "sí" else "no"
                 null -> continue
                 is Map<*, *> -> mapLine(v) ?: continue
-                is List<*> -> if (v.size <= 12) v.joinToString(", ") else "${v.size} elementos"
+                is List<*> -> if (v.size <= 12) v.joinToString(", ") { plain(it) } else "${v.size} elementos"
                 is RawJson -> continue
-                else -> v.toString().take(160)
+                else -> plain(v).take(160)
             }
             append("  ").append(k).append(": ").append(line).append('\n')
         }
@@ -93,12 +93,23 @@ object BenchText {
                 is Stats -> "p50 ${fmt(v.p50)}"
                 is Number -> fmt(v.toDouble())
                 is Map<*, *> -> v.entries.joinToString(", ") { (k2, v2) ->
-                    "$k2=" + when (v2) { is Stats -> fmt(v2.p50); is Number -> fmt(v2.toDouble()); else -> v2.toString() }
+                    "$k2=" + when (v2) { is Stats -> fmt(v2.p50); is Number -> fmt(v2.toDouble()); else -> plain(v2) }
                 }
-                else -> v.toString()
+                else -> plain(v)
             }
             "$k: $value"
         }
+    }
+
+    /** Texto legible de un valor suelto: los arreglos salen como lista y no como «[I@1a2b3c». */
+    internal fun plain(v: Any?): String = when (v) {
+        null -> "—"
+        is IntArray -> v.joinToString(", ", "[", "]")
+        is LongArray -> v.joinToString(", ", "[", "]")
+        is DoubleArray -> v.joinToString(", ", "[", "]") { fmt(it) }
+        is FloatArray -> v.joinToString(", ", "[", "]") { fmt(it.toDouble()) }
+        is Array<*> -> v.joinToString(", ", "[", "]") { plain(it) }
+        else -> v.toString()
     }
 
     fun fmt(d: Double): String = when {

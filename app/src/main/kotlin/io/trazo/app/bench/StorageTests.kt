@@ -3,7 +3,6 @@ package io.trazo.app.bench
 import io.trazo.app.data.TrazoRepository
 import io.trazo.core.LazyNotebook
 import io.trazo.core.TrazoFormat
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -114,33 +113,75 @@ class StorageTest : BenchTest("storage", "Guardar, abrir y almacenamiento") {
 /**
  * Lo que hace la sincronización en el equipo antes de mandar nada: convertir el cuaderno a texto, calcular su
  * huella (SHA-256) y comprimirlo. No usa la red: mide la parte local.
+ *
+ * Todo pasa de a pedazos por un archivo temporal, como hace ahora guardar y abrir: armar el cuaderno grande
+ * (60 hojas × 600 trazos, ~110 MB de texto) entero en memoria pasaba el límite de la app en la Tab S11.
  */
 class SyncPrepTest : BenchTest("sync_prep", "Sincronización: preparación local (sin red)") {
-    override val approxSeconds = 20
+    override val approxSeconds = 30
 
     override suspend fun run(ctx: BenchContext, r: TestResult) {
         val nb = BenchPages.notebook("syncL", ctx.pick(60, 20), 600)
-        var json = ""
-        r.series("encode_json_ms", DoubleArray(ctx.pick(5, 3)) { timeMs { json = TrazoFormat.encodeNotebook(nb) } })
-        val bytes = json.toByteArray()
-        r.metrics["json_mb"] = bytes.size / 1048576.0
-        r.series("decode_json_ms", DoubleArray(ctx.pick(5, 3)) { timeMs { TrazoFormat.decodeNotebook(json) } })
-        ctx.checkActive()
-        val digest = MessageDigest.getInstance("SHA-256")
-        r.series("sha256_mbps", DoubleArray(ctx.pick(8, 4)) {
-            val ms = timeMs { digest.reset(); digest.update(bytes); digest.digest() }
-            bytes.size / 1048576.0 / (ms / 1000.0)
-        })
-        var compressed = 0
-        r.series("gzip6_mbps", DoubleArray(ctx.pick(5, 3)) {
-            val ms = timeMs {
-                val out = ByteArrayOutputStream(bytes.size / 4)
-                DeflaterOutputStream(out, Deflater(6)).use { it.write(bytes) }
-                compressed = out.size()
-            }
-            bytes.size / 1048576.0 / (ms / 1000.0)
-        })
-        r.metrics["gzip_ratio"] = compressed.toDouble() / bytes.size
-        r.note("Sin red: mide solo el trabajo del equipo; la velocidad del Wi‑Fi o Bluetooth no está incluida.")
+        val f = File(ctx.workDir, "sync-prep.json")
+        try {
+            var bytes = 0L
+            r.series("encode_json_ms", DoubleArray(ctx.pick(5, 3)) {
+                timeMs {
+                    val out = CountingOutputStream(FileOutputStream(f))
+                    java.io.BufferedWriter(java.io.OutputStreamWriter(out, Charsets.UTF_8), 64 * 1024).use { TrazoFormat.writeNotebook(nb, it) }
+                    bytes = out.count
+                }
+            })
+            r.metrics["json_mb"] = bytes / 1048576.0
+            r.params["encode_threads"] = Runtime.getRuntime().availableProcessors()
+            ctx.checkActive()
+            r.series("decode_json_ms", DoubleArray(ctx.pick(5, 3)) {
+                timeMs { f.inputStream().buffered(64 * 1024).use { TrazoFormat.materialize(TrazoFormat.readLazy(it)) } }
+            })
+            r.series("open_lazy_ms", DoubleArray(ctx.pick(5, 3)) {
+                timeMs { f.inputStream().buffered(64 * 1024).use { TrazoFormat.readLazy(it) } }
+            })
+            ctx.checkActive()
+            val buf = ByteArray(256 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
+            r.series("sha256_mbps", DoubleArray(ctx.pick(8, 4)) {
+                val ms = timeMs {
+                    digest.reset()
+                    f.inputStream().use { input -> while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) } }
+                    digest.digest()
+                }
+                bytes / 1048576.0 / (ms / 1000.0)
+            })
+            var compressed = 0L
+            r.series("gzip6_mbps", DoubleArray(ctx.pick(5, 3)) {
+                val ms = timeMs {
+                    val sink = CountingOutputStream(Discard)
+                    DeflaterOutputStream(sink, Deflater(6), 64 * 1024).use { out ->
+                        f.inputStream().use { input -> while (true) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n) } }
+                    }
+                    compressed = sink.count
+                }
+                bytes / 1048576.0 / (ms / 1000.0)
+            })
+            r.metrics["gzip_ratio"] = if (bytes > 0) compressed.toDouble() / bytes else Double.NaN
+            r.note("Sin red: mide solo el trabajo del equipo; la velocidad del Wi‑Fi o Bluetooth no está incluida.")
+        } finally {
+            f.delete()
+        }
     }
+}
+
+/** Cuenta los bytes que pasan. */
+private class CountingOutputStream(private val inner: java.io.OutputStream) : java.io.FilterOutputStream(inner) {
+    var count = 0L
+        private set
+
+    override fun write(b: Int) { inner.write(b); count++ }
+    override fun write(b: ByteArray, off: Int, len: Int) { inner.write(b, off, len); count += len }
+}
+
+/** Descarta lo que recibe (OutputStream.nullOutputStream() recién existe en Android 13). */
+private object Discard : java.io.OutputStream() {
+    override fun write(b: Int) = Unit
+    override fun write(b: ByteArray, off: Int, len: Int) = Unit
 }

@@ -242,7 +242,7 @@ class TrazoRepository(root: File) {
             runCatching {
                 val cached = idx[f.name]?.takeIf { it.matches(len, mod) && it.pageCount > 0 }
                 val entry = cached ?: NotebookIndex.entryOf(
-                    f.name, len, mod, TrazoFormat.decodeLazy(AtomicFile(f).readFully().toString(Charsets.UTF_8)),
+                    f.name, len, mod, readLazyFile(AtomicFile(f)),
                 ).also {
                     // Un archivo recién escrito puede cambiar dentro del mismo tic del reloj: no se guarda.
                     if (now - mod > 3_000L && it.pageCount > 0) { idx[f.name] = it; dirty = true }
@@ -334,7 +334,7 @@ class TrazoRepository(root: File) {
     private fun dropCoverIfUnused(name: String) {
         if (!Covers.isValidName(name)) return
         val used = notebooksDir.listFiles { f -> f.name.endsWith(".trazo.json") }.orEmpty().any { f ->
-            runCatching { TrazoFormat.decodeLazy(AtomicFile(f).readFully().toString(Charsets.UTF_8)).coverImage == name }.getOrDefault(true)
+            runCatching { readLazyFile(AtomicFile(f)).coverImage == name }.getOrDefault(true)
         }
         if (!used) File(coversDir, name).delete()
     }
@@ -435,25 +435,48 @@ class TrazoRepository(root: File) {
 
     private fun sha256(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
+    /**
+     * Todo el cuaderno decodificado. Se lee de a una hoja (ver [readLazyFile]) y las hojas se decodifican en
+     * paralelo: antes se armaba el árbol JSON del archivo entero, y un cuaderno de 110 MB no entraba en memoria.
+     */
     fun loadNotebook(id: String): Notebook? = locked {
         val f = fileFor(id)
         if (!f.baseFile.exists()) return null
-        runCatching { TrazoFormat.decodeNotebook(f.readFully().toString(Charsets.UTF_8)) }.getOrNull()
+        runCatching { TrazoFormat.materialize(readLazyFile(f)) }
+            .recoverCatching { TrazoFormat.decodeNotebook(f.readFully().toString(Charsets.UTF_8)) }
+            .onFailure { logLoadFailure(id, it) }
+            .getOrNull()
     }
 
     /** El cuaderno con las páginas fijas, sin decodificar sus trazos (lo que usa el editor). */
     fun loadLazy(id: String): LazyNotebook? = locked {
         val f = fileFor(id)
         if (!f.baseFile.exists()) return null
-        runCatching { TrazoFormat.decodeLazy(f.readFully().toString(Charsets.UTF_8)) }.getOrNull()
+        runCatching { readLazyFile(f) }.onFailure { logLoadFailure(id, it) }.getOrNull()
+    }
+
+    /**
+     * Lee el archivo de a pedazos, sin tenerlo entero en memoria (bytes + texto + copia de cada hoja). Si no tiene
+     * la forma esperada (un archivo viejo o raro), lo lee entero como siempre.
+     */
+    private fun readLazyFile(f: AtomicFile): LazyNotebook =
+        runCatching { f.openRead().buffered(64 * 1024).use { TrazoFormat.readLazy(it) } }
+            .getOrElse { e ->
+                if (e is OutOfMemoryError) throw e
+                TrazoFormat.decodeLazy(f.readFully().toString(Charsets.UTF_8))
+            }
+
+    private fun logLoadFailure(id: String, t: Throwable) {
+        runCatching { android.util.Log.e("Trazo", "No se pudo abrir el cuaderno $id", t) }
     }
 
     fun saveLazy(n: LazyNotebook) = locked {
         writeNotebook(fileFor(n.id), n)
     }
 
+    /** Directo al archivo de a una hoja, codificando las hojas en paralelo (sin armar el texto entero). */
     fun saveNotebook(n: Notebook) = locked {
-        write(fileFor(n.id), TrazoFormat.encodeNotebook(n))
+        writeNotebook(fileFor(n.id), LazyNotebook.of(n))
     }
 
     /** Bajo el candado: si la sincronización guarda el cuaderno en el medio, no se pisa con la versión vieja. */
@@ -607,7 +630,7 @@ class TrazoRepository(root: File) {
             val mod = f.lastModified()
             val cached = printCache[f.name]?.takeIf { it.first == len && it.second == mod }?.third
             val print = cached ?: runCatching {
-                SyncMerge.print(TrazoFormat.decodeLazy(AtomicFile(f).readFully().toString(Charsets.UTF_8)))
+                SyncMerge.print(readLazyFile(AtomicFile(f)))
             }.getOrNull()?.also {
                 // Un archivo recién escrito puede cambiar dentro del mismo tic del reloj: no se guarda en caché.
                 if (now - mod > 3_000L) printCache[f.name] = Triple(len, mod, it)

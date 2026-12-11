@@ -76,10 +76,13 @@ class LiveInkTest(
     private val incremental: Boolean,
     /** Informarle al sistema el trabajo de tinta de cada cuadro (ADPF). Apagado solo para comparar. */
     private val boost: Boolean = true,
+    /** Tinta ya escrita como textura de la GPU ([InkCanvasView.rasterDryLayer]). Apagado solo para comparar. */
+    private val layer: Boolean = true,
 ) : BenchTest(
-    "ink_live_${layout.name.lowercase()}_${baseStrokes}_${mix.name.lowercase()}_${if (incremental) "inc" else "full"}" + if (boost) "" else "_noboost",
+    "ink_live_${layout.name.lowercase()}_${baseStrokes}_${mix.name.lowercase()}_${if (incremental) "inc" else "full"}" +
+        (if (boost) "" else "_noboost") + (if (layer) "" else "_nolayer"),
     "Escribir en pantalla: ${layout.label}, $baseStrokes trazos, ${mix.label}, grabado ${if (incremental) "incremental" else "completo"}" +
-        if (boost) "" else ", sin aviso de CPU",
+        (if (boost) "" else ", sin aviso de CPU") + (if (layer) "" else ", sin textura (como antes)"),
 ) {
     enum class Layout(val label: String) { FULL("ventana completa"), PHONE("ancho de teléfono (412 dp)") }
 
@@ -109,6 +112,7 @@ class LiveInkTest(
                 perfListener = perf
                 incrementalDryLayer = incremental
                 frameBoost = boost
+                rasterDryLayer = layer
             }
             val (w, h) = when (layout) {
                 Layout.FULL -> null to null
@@ -123,6 +127,7 @@ class LiveInkTest(
             r.params["refresh_hz"] = withContext(Dispatchers.Main) { view.display?.refreshRate }
             r.params["strokes_written"] = strokesToWrite
             r.params["samples_per_frame"] = samplesPerFrame
+            r.params["dry_layer_texture"] = layer
             r.params["cpu_boost_requested"] = boost
             r.params["cpu_boost_supported"] = withContext(Dispatchers.Main) { view.inkBoost?.supported ?: false }
 

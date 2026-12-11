@@ -72,7 +72,7 @@ class BenchRunner(private val app: Context) {
             add(LiveInkTest(full, 800, InkMix.PEN, true))
             add(LiveInkTest(full, 2500, InkMix.PEN, true))
             add(LiveInkTest(full, 2500, InkMix.PEN, false))
-            add(LiveInkTest(full, 2500, InkMix.PEN, true, boost = false))
+            add(LiveInkTest(full, 2500, InkMix.PEN, true, layer = false))
             add(LiveInkTest(full, 800, InkMix.PENCIL, true))
             add(LiveInkTest(phone, 0, InkMix.PEN, true))
             add(LiveInkTest(phone, 2500, InkMix.PEN, true))
