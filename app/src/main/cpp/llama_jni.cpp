@@ -339,6 +339,14 @@ Java_io_trazo_app_ai_LlamaCppInference_nativeBackendInfo(JNIEnv * env, jclass, j
 #else
     out += "false";
 #endif
+#ifdef TRAZO_NATIVE_BUILD_TYPE
+    out += ",\"build_type\":\"" TRAZO_NATIVE_BUILD_TYPE "\"";
+#endif
+#ifdef NDEBUG
+    out += ",\"ndebug\":true";
+#else
+    out += ",\"ndebug\":false";
+#endif
     out += ",\"dir\":\"" + json_escape(g_backend_dir) + "\",\"backends\":[";
     const size_t regs = ggml_backend_reg_count();
     for (size_t i = 0; i < regs; ++i) {

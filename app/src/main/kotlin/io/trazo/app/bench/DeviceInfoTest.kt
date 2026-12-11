@@ -32,6 +32,8 @@ class DeviceInfoTest : BenchTest("device", "Equipo") {
         r.metrics["npu_runtime"] = p.family.npuRuntime
         r.metrics["android"] = "${p.release} (API ${p.sdk})"
         r.metrics["build_fingerprint"] = Build.FINGERPRINT
+        // Una APK depurable corre la interfaz más lento que una de release (el JIT y AOT optimizan menos).
+        r.metrics["app_debuggable"] = (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         r.metrics["abis"] = p.abis
         r.metrics["cores"] = p.cores
         r.metrics["little_cores"] = p.littleCores

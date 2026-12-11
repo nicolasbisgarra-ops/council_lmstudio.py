@@ -5,6 +5,13 @@ cmake_minimum_required(VERSION 3.22.1)
 # 16 KB LOAD segment alignment on the supported ABIs.
 set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON CACHE BOOL "" FORCE)
 
+# La IA local se compila siempre optimizada, también en la APK debug (que es la que se instala para probar).
+# Sin esto Gradle pide Debug para assembleDebug y llama.cpp corre a -O0, varias veces más lento.
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+    message(STATUS "Trazo: CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -> Release para llama.cpp")
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
 project(trazo_llama_jni LANGUAGES C CXX)
 
 # Las variantes del backend de CPU se compilan como MODULE: también llevan la alineación de 16 KB.
@@ -80,4 +87,5 @@ target_include_directories(trazo_llama PRIVATE ${llama_cpp_SOURCE_DIR}/ggml/incl
 if(TRAZO_GGML_DL)
     target_compile_definitions(trazo_llama PRIVATE TRAZO_GGML_DL=1)
 endif()
+target_compile_definitions(trazo_llama PRIVATE TRAZO_NATIVE_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 target_link_libraries(trazo_llama PRIVATE llama mtmd ggml ggml-base android log)
