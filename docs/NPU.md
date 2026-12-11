@@ -23,10 +23,32 @@ El NPU necesita dos cosas que no vienen en el repositorio:
      `libLiteRtDispatch_MediaTek.so`), que se compila desde el código de LiteRT
      (`litert/vendors/qualcomm/dispatch:dispatch_api_so`, `litert/vendors/mediatek/dispatch:dispatch_api_so`).
 
+## Cómo se arma la biblioteca de despacho
+
+`scripts/build-npu-libs.sh` clona LiteRT-LM v0.18.1 (la misma versión que usa la app), compila la biblioteca de
+despacho con Bazel 7.6.1 y copia todo a `npu-libs/arm64-v8a`. Nunca baja un SDK por su cuenta: si falta la variable
+del SDK, se detiene. Sin esas variables, Bazel bajaría solo QAIRT desde Qualcomm y NeuroPilot desde MediaTek, y
+aceptar esas licencias le toca a quien arma la app.
+
+```
+export ANDROID_NDK_HOME=/ruta/al/ndk          # NDK r27 o el que pida LiteRT
+QAIRT_SDK=/ruta/a/qairt/2.50.0.260828 bash scripts/build-npu-libs.sh qualcomm
+NEURO_PILOT_SDK=/ruta/a/neuropilot   bash scripts/build-npu-libs.sh mediatek
+```
+
+- Qualcomm: usar QAIRT **2.50.0.260828**, la versión con la que LiteRT v0.18.1 se probó. Otra versión puede
+  compilar pero fallar al cargar en el equipo.
+- MediaTek: el SDK NeuroPilot (de MediaTek, con su licencia) hace falta solo para compilar el despacho; en el
+  equipo se usa el runtime del sistema.
+- Hace falta `bazel` o `bazelisk` en el PATH y unos 20 GB libres.
+
+`libQnnHtpV75Skel.so` es código del DSP Hexagon, no de ARM. La auditoría de la APK (`scripts/ci-abi-audit.py`)
+lo acepta solo con ese nombre y la arquitectura Hexagon, y lista cada biblioteca que la APK lleva, así en la
+compilación se ve si `libLiteRtDispatch_*` ya viene dentro del paquete de LiteRT-LM.
+
 ## Cómo se arma la APK con el NPU
 
 ```
-npu-libs/arm64-v8a/libQnnHtp.so  (y las demás)
 ./gradlew :app:assembleDebug -Ptrazo.npuLibs=$PWD/npu-libs
 ```
 
