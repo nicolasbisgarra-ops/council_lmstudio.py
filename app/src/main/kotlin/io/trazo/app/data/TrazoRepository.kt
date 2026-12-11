@@ -91,7 +91,11 @@ class TrazoRepository(root: File) {
     /** Un solo hilo de escritura: los guardados salen en orden y nunca dos a la vez. Se apaga si no hay trabajo. */
     private val saveWriter = java.util.concurrent.ThreadPoolExecutor(
         1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
-    ) { r -> Thread(r, "trazo-save").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+    ) { r ->
+        // Prioridad de fondo: el guardado no le quita tiempo de núcleo grande al hilo que dibuja la tinta.
+        Thread({ runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }; r.run() }, "trazo-save")
+            .apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
 
     /**
      * Guarda el cuaderno sin frenar a quien llama (el hilo principal al salir del editor o pasar a segundo

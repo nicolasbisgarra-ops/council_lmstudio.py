@@ -74,9 +74,12 @@ class LiveInkTest(
     private val baseStrokes: Int,
     private val mix: InkMix,
     private val incremental: Boolean,
+    /** Pedirle más CPU al sistema al apoyar el lápiz (ADPF). Apagado solo para comparar. */
+    private val boost: Boolean = true,
 ) : BenchTest(
-    "ink_live_${layout.name.lowercase()}_${baseStrokes}_${mix.name.lowercase()}_${if (incremental) "inc" else "full"}",
-    "Escribir en pantalla: ${layout.label}, $baseStrokes trazos, ${mix.label}, grabado ${if (incremental) "incremental" else "completo"}",
+    "ink_live_${layout.name.lowercase()}_${baseStrokes}_${mix.name.lowercase()}_${if (incremental) "inc" else "full"}" + if (boost) "" else "_noboost",
+    "Escribir en pantalla: ${layout.label}, $baseStrokes trazos, ${mix.label}, grabado ${if (incremental) "incremental" else "completo"}" +
+        if (boost) "" else ", sin aviso de CPU",
 ) {
     enum class Layout(val label: String) { FULL("ventana completa"), PHONE("ancho de teléfono (412 dp)") }
 
@@ -105,6 +108,7 @@ class LiveInkTest(
                 this.controller = controller
                 perfListener = perf
                 incrementalDryLayer = incremental
+                frameBoost = boost
             }
             val (w, h) = when (layout) {
                 Layout.FULL -> null to null
@@ -119,6 +123,8 @@ class LiveInkTest(
             r.params["refresh_hz"] = withContext(Dispatchers.Main) { view.display?.refreshRate }
             r.params["strokes_written"] = strokesToWrite
             r.params["samples_per_frame"] = samplesPerFrame
+            r.params["cpu_boost_requested"] = boost
+            r.params["cpu_boost_supported"] = withContext(Dispatchers.Main) { view.inkBoost?.supported ?: false }
 
             // 1) Escribir.
             ctx.progress("${title}: escribiendo")
@@ -198,6 +204,7 @@ class LiveInkTest(
         } finally {
             frames.stop()
             withContext(Dispatchers.Main) {
+                r.metrics["cpu_boost_hints_sent"] = view.inkBoost?.hintsSent ?: 0
                 view.perfListener = null
                 host.hideView()
             }

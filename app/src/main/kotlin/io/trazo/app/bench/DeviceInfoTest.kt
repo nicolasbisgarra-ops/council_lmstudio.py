@@ -40,6 +40,7 @@ class DeviceInfoTest : BenchTest("device", "Equipo") {
         r.metrics["clusters"] = p.clusters.map { linkedMapOf("cores" to it.cores, "max_khz" to it.maxKhz, "capacity" to it.capacity) }
         r.metrics["recommended_llama_threads"] = p.recommendedLlamaThreads()
         r.metrics["llama_threads_now"] = PerfTuning.llamaThreads()
+        r.metrics["llama_cpus_now"] = PerfTuning.llamaCpus()
         r.metrics["thermal_status"] = PerfTuning.thermalStatus()
         r.metrics["thermal_headroom_10s"] = PerfTuning.thermalHeadroom()
         r.metrics["gpu"] = gpuStrings()

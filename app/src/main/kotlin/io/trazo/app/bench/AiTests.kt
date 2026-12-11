@@ -67,7 +67,9 @@ private fun LocalModel.describe(r: TestResult) {
  * encendido y apagado, y una respuesta real (con la hoja como imagen si el modelo tiene proyector).
  */
 class LlamaModelTest(private val model: LocalModel) : BenchTest("ai_gguf_${model.id}", "IA llama.cpp: ${model.modelFile.name}") {
-    override val approxSeconds = 150
+    override val approxSeconds = 210
+
+    internal val modelUnderTest: LocalModel get() = model
 
     override suspend fun run(ctx: BenchContext, r: TestResult) {
         model.describe(r)
@@ -126,9 +128,27 @@ class LlamaModelTest(private val model: LocalModel) : BenchTest("ai_gguf_${model
             r.series("real_total_ms", total)
             r.series("real_pieces_per_s", pps)
             r.metrics["real_threads_used"] = engine.activeThreads
+            r.metrics["real_cpus_used"] = engine.activeCpus
         } finally {
             engine.close()
         }
+
+        // Dónde corren los hilos: fijados en los núcleos grandes con hilos persistentes (lo que usa la app),
+        // contra dejarlos al sistema, y contra el modo anterior (sin fijar, hilos nuevos en cada token y sin
+        // paso de calentamiento al cargar).
+        val placements = listOf(
+            Placement("pinned_pool", { n: Int -> profile.cpusForThreads(n) }, pool = true, warmup = true),
+            Placement("free_pool", { _: Int -> null }, pool = true, warmup = true),
+            Placement("free_no_pool_no_warmup", { _: Int -> null }, pool = false, warmup = false),
+        )
+        val compare = linkedMapOf<String, Any?>()
+        for (p in placements) {
+            ctx.checkActive()
+            ctx.progress("${model.modelFile.name}: hilos ${p.label}")
+            compare[p.label] = runCatching { placementRun(ctx, r, p, recommended, nPrompt, nGen) }
+                .getOrElse { linkedMapOf("error" to (it.message ?: it.javaClass.simpleName)) }
+        }
+        r.metrics["placement"] = compare
 
         if (ctx.quick) return
         ctx.checkActive()
@@ -150,6 +170,42 @@ class LlamaModelTest(private val model: LocalModel) : BenchTest("ai_gguf_${model
         } finally {
             fa.close()
         }
+    }
+}
+
+private class Placement(val label: String, val cpus: (Int) -> IntArray?, val pool: Boolean, val warmup: Boolean)
+
+/**
+ * Carga [model] con una forma de ubicar los hilos y mide: carga, primer pedido corto (en frío: muestra lo
+ * que ahorra el calentamiento) y lectura/escritura estable, con el tiempo de cada token (p50 y p99: los hilos
+ * persistentes y fijados deberían dar menos saltos).
+ */
+private fun LlamaModelTest.placementRun(ctx: BenchContext, r: TestResult, p: Placement, threads: Int, nPrompt: Int, nGen: Int): Map<String, Any?> {
+    val engine = LlamaCppInference(threads = { threads }, cpus = p.cpus, persistentPool = p.pool, warmup = p.warmup)
+    try {
+        val out = linkedMapOf<String, Any?>("threads" to threads, "pool" to p.pool, "warmup" to p.warmup)
+        out["load_ms"] = engine.preload(modelUnderTest)
+        out["cpus"] = engine.activeCpus
+        val cold = engine.benchmark(modelUnderTest, 32, 8, threads)
+        out["cold_pp32_ms"] = cold[0]
+        out["cold_first_token_ms"] = cold.getOrNull(1)
+        val pp = ArrayList<Double>()
+        val tg = ArrayList<Double>()
+        val tokMs = ArrayList<Double>()
+        repeat(ctx.pick(2, 1)) {
+            val res = engine.benchmark(modelUnderTest, nPrompt, nGen, threads)
+            pp += nPrompt / (res[0] / 1000.0)
+            val gen = res.copyOfRange(1, res.size)
+            tokMs += gen.toList()
+            tg += gen.size / (gen.sum() / 1000.0)
+        }
+        r.samples["token_ms_${p.label}"] = tokMs.toDoubleArray()
+        out["pp_tps"] = Stats.of(pp.toDoubleArray())
+        out["tg_tps"] = Stats.of(tg.toDoubleArray())
+        out["token_ms"] = Stats.of(tokMs.toDoubleArray())
+        return out
+    } finally {
+        engine.close()
     }
 }
 

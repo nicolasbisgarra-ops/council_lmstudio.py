@@ -537,8 +537,18 @@ class InkCanvasView @JvmOverloads constructor(
         invalidateContent()
     }
 
+    /**
+     * Pedirle al sistema más CPU al apoyar el lápiz (ADPF). La prueba de rendimiento lo compara apagado.
+     */
+    var frameBoost: Boolean = true
+
+    /** Se crea al conectarse a la ventana, en el hilo de la interfaz. */
+    var inkBoost: io.trazo.app.perf.InkFrameBoost? = null
+        private set
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (inkBoost == null) inkBoost = runCatching { io.trazo.app.perf.InkFrameBoost(context, display) }.getOrNull()
         controller?.let { it.removeListener(listener); it.addListener(listener) }
         invalidateContent()
     }
@@ -555,6 +565,7 @@ class InkCanvasView @JvmOverloads constructor(
             dryBase = emptyArray()
         }
         inkOverlay?.recycle(); inkOverlay = null; inkOverlayVersion = -1L
+        inkBoost?.close(); inkBoost = null
         super.onDetachedFromWindow()
     }
 
@@ -648,7 +659,10 @@ class InkCanvasView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val c = controller ?: return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> io.trazo.app.data.InkProbe.contact(true)
+            MotionEvent.ACTION_DOWN -> {
+                io.trazo.app.data.InkProbe.contact(true)
+                if (frameBoost) inkBoost?.contactStarted()
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> io.trazo.app.data.InkProbe.contact(false)
         }
         // EditorViewModel can reset this shared mutable viewport on page navigation before

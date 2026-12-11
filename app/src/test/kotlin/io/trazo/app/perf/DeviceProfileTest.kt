@@ -97,4 +97,26 @@ class DeviceProfileTest {
         assertEquals(3, PerfTuning.threadsFor(6, thermalStatus = 3, headroom = 1.1f))
         assertEquals(2, PerfTuning.threadsFor(2, thermalStatus = 4, headroom = 1.2f))
     }
+
+    @Test fun s24UltraPlacesSixThreadsOnX4AndA720NeverOnA520() {
+        val p = profile(SocFamily.SNAPDRAGON_8_GEN_3, s24Clusters)
+        assertEquals(listOf(2, 3, 4, 5, 6, 7), p.cpusForThreads(6)!!.toList())
+        assertEquals(listOf(2, 3, 4, 7), p.cpusForThreads(4)!!.toList())
+        assertEquals(listOf(7), p.cpusForThreads(1)!!.toList())
+        assertEquals(listOf(0, 1), p.littleCpus().toList())
+        // Más hilos que núcleos grandes: recién ahí entran los chicos.
+        assertEquals(8, p.cpusForThreads(8)!!.size)
+    }
+
+    @Test fun tabS11PlacesFastestCoresFirst() {
+        val p = profile(SocFamily.DIMENSITY_9400, tabClusters)
+        assertEquals(listOf(4, 5, 6, 7), p.cpusForThreads(4)!!.toList())
+        assertEquals((0..7).toList(), p.cpusForThreads(8)!!.toList())
+        assertEquals(0, p.littleCpus().size)
+    }
+
+    @Test fun unknownCoresMeanNoPlacement() {
+        assertEquals(null, profile(SocFamily.OTHER, emptyList()).cpusForThreads(4))
+        assertEquals(null, profile(SocFamily.OTHER, s24Clusters).cpusForThreads(0))
+    }
 }

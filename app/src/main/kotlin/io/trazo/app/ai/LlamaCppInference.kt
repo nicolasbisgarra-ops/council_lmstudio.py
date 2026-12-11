@@ -19,11 +19,21 @@ class LlamaCppInference(
     private val threads: () -> Int = { io.trazo.app.perf.PerfTuning.llamaThreads() },
     /** Flash attention: apagado salvo que la prueba de rendimiento muestre que conviene. */
     private val flashAttention: Boolean = false,
+    /**
+     * Núcleos para [threads] hilos: los más rápidos del equipo ([PerfTuning.llamaCpus]); null = los que
+     * elija el sistema. Los hilos de la IA quedan en los núcleos grandes, que comparten la caché L3.
+     */
+    private val cpus: (Int) -> IntArray? = { n -> io.trazo.app.perf.PerfTuning.llamaCpus(n) },
+    /** Hilos de cálculo persistentes (no se crean de nuevo en cada token). */
+    private val persistentPool: Boolean = true,
+    /** Un paso vacío al cargar, para que la primera respuesta no espere a leer los pesos del disco. */
+    private val warmup: Boolean = true,
 ) : LocalInference {
     private val lock = ReentrantLock()
     private val nativeHandleLock = Any()
     @Volatile private var handle = nativeCreate(nativeLibraryDir)
     private var currentThreads = 0
+    private var currentCpus: IntArray? = null
     private val closing = AtomicBoolean(false)
     private var loadedId: String? = null
     private var loadedPath: String? = null
@@ -54,10 +64,7 @@ class LlamaCppInference(
             require(model.maxOutputTokens > 0) { "maxOutputTokens debe ser mayor que cero." }
             // Con el equipo caliente se usan menos hilos (ver PerfTuning); sin recargar el modelo.
             val wanted = threads()
-            if (wanted > 0 && wanted != currentThreads) {
-                nativeSetThreads(handle, wanted)
-                currentThreads = wanted
-            }
+            if (wanted > 0) applyThreadsLocked(wanted)
             synchronized(nativeHandleLock) {
                 check(!closing.get() && handle != 0L) { "El motor llama.cpp ya se cerró." }
                 nativeResetCancel(handle)
@@ -76,6 +83,18 @@ class LlamaCppInference(
     /** Hilos con que corre ahora el contexto cargado (0 = sin modelo). */
     val activeThreads: Int get() = currentThreads
 
+    /** Núcleos donde corren ahora esos hilos (vacío = sin fijar). */
+    val activeCpus: IntArray get() = currentCpus?.copyOf() ?: IntArray(0)
+
+    /** Cambia hilos y núcleos sin recargar el modelo, solo si cambiaron. Se llama con [lock] tomado. */
+    private fun applyThreadsLocked(n: Int) {
+        val place = cpus(n)
+        if (n == currentThreads && place.contentEquals(currentCpus)) return
+        nativeSetThreads(handle, n, place)
+        currentThreads = n
+        currentCpus = place
+    }
+
     /**
      * Para la prueba de rendimiento: carga [model] (si hace falta) y mide [nPrompt] tokens de lectura y
      * [nGen] de escritura con [threadCount] hilos. Devuelve [ms de lectura, ms de cada token escrito...].
@@ -84,9 +103,8 @@ class LlamaCppInference(
         check(!closing.get() && handle != 0L) { "El motor llama.cpp ya se cerró." }
         ensureLoadedLocked(model)
         synchronized(nativeHandleLock) { nativeResetCancel(handle) }
-        val result = nativeBenchmark(handle, nPrompt, nGen, threadCount)
-        currentThreads = threadCount
-        result
+        applyThreadsLocked(threadCount)
+        nativeBenchmark(handle, nPrompt, nGen, threadCount)
     }
 
     /** Carga [model] y devuelve cuánto tardó, en ms (0 si ya estaba cargado). */
@@ -112,9 +130,14 @@ class LlamaCppInference(
         val lease = acquireModelLease(model)
         try {
             val n = threads()
-            val error = nativeLoad(handle, modelPath, projectorPath, model.maxContextTokens.coerceIn(512, 131072), n, flashAttention)
+            val place = cpus(n)
+            val error = nativeLoad(
+                handle, modelPath, projectorPath, model.maxContextTokens.coerceIn(512, 131072), n, flashAttention,
+                place, persistentPool, warmup,
+            )
             check(error.isNullOrBlank()) { error ?: "No se pudo cargar el modelo GGUF." }
             currentThreads = n
+            currentCpus = place
             modelLease = lease
         } catch (failure: Throwable) {
             runCatching { nativeUnload(handle) }
@@ -168,8 +191,11 @@ class LlamaCppInference(
         contextTokens: Int,
         threads: Int,
         flashAttention: Boolean,
+        cpus: IntArray?,
+        persistentPool: Boolean,
+        warmup: Boolean,
     ): String?
-    private external fun nativeSetThreads(handle: Long, threads: Int)
+    private external fun nativeSetThreads(handle: Long, threads: Int, cpus: IntArray?)
     private external fun nativeBenchmark(handle: Long, nPrompt: Int, nGen: Int, threads: Int): DoubleArray
     private external fun nativeUnload(handle: Long)
     private external fun nativeGenerate(

@@ -89,3 +89,9 @@ if(TRAZO_GGML_DL)
 endif()
 target_compile_definitions(trazo_llama PRIVATE TRAZO_NATIVE_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 target_link_libraries(trazo_llama PRIVATE llama mtmd ggml ggml-base android log)
+
+# Mediciones de caché, memoria y núcleos para la prueba de rendimiento, y ubicación de hilos en núcleos.
+# Sin dependencias, aparte de llama.cpp: se carga aunque no haya un modelo instalado.
+add_library(trazo_perf SHARED perf_jni.cpp)
+target_compile_features(trazo_perf PRIVATE cxx_std_17)
+target_compile_options(trazo_perf PRIVATE -O3)

@@ -97,6 +97,26 @@ data class DeviceProfile(
         return (byFamily ?: generic).coerceIn(1, MAX_THREADS).coerceAtMost(cores.coerceAtLeast(1))
     }
 
+    /**
+     * Núcleos donde conviene poner [threads] hilos de cálculo pesado: los más rápidos primero y nunca los
+     * chicos mientras alcancen los demás. Así los hilos de la IA comparten la caché L3 de los núcleos grandes
+     * y no esperan a un núcleo lento. null si no se conocen los núcleos (entonces no se fija nada).
+     * - S24 Ultra, 6 hilos: X4 + 5×A720 (los 2×A520 quedan para la interfaz).
+     * - Tab S11, 4 hilos (con calor): X925 + 3×X4.
+     */
+    fun cpusForThreads(threads: Int): IntArray? {
+        if (clusters.isEmpty() || threads <= 0) return null
+        val little = littleCluster()
+        val ordered = clusters.sortedByDescending { it.capacity ?: (it.maxKhz / 1000).toInt() }
+        val big = ordered.filter { it !== little }.flatMap { it.cores }
+        val all = big + (little?.cores ?: emptyList())
+        val chosen = if (threads <= big.size) big.take(threads) else all.take(threads)
+        return chosen.sorted().toIntArray()
+    }
+
+    /** Núcleos de bajo consumo (vacío si no hay): donde conviene el trabajo de fondo que no apura. */
+    fun littleCpus(): IntArray = littleCluster()?.cores?.sorted()?.toIntArray() ?: IntArray(0)
+
     companion object {
         private const val LITTLE_CAPACITY_RATIO = 0.5f
         private const val LITTLE_FREQ_RATIO = 0.75f
@@ -178,6 +198,15 @@ object PerfTuning {
 
     /** Hilos de llama.cpp ahora: los recomendados, menos si el equipo está caliente. */
     fun llamaThreads(): Int = threadsFor(DeviceProfile.current().recommendedLlamaThreads(), thermalStatus(), thermalHeadroom())
+
+    /**
+     * Núcleos para los hilos de la IA en la CPU ahora (los más rápidos, según [llamaThreads]); null si no se
+     * conocen o si [placeThreads] está apagado.
+     */
+    fun llamaCpus(threads: Int = llamaThreads()): IntArray? = if (placeThreads) DeviceProfile.current().cpusForThreads(threads) else null
+
+    /** Ubicar los hilos de cálculo en los núcleos grandes. La prueba de rendimiento lo compara apagado. */
+    @Volatile var placeThreads: Boolean = true
 
     /** Pura, para probarla: baja los hilos con el calor (menos hilos = menos consumo, el equipo no se frena tanto). */
     fun threadsFor(recommended: Int, thermalStatus: Int, headroom: Float): Int {

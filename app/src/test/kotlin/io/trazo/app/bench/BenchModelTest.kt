@@ -105,4 +105,12 @@ class BenchModelTest {
         val text = BenchText.of(r, emptyMap())
         assertTrue(text, text.contains("Guardar"))
     }
+
+    @Test fun latencyStepsFindTheEndOfEachCacheLevel() {
+        val sizes = listOf(16, 32, 64, 128, 256, 512, 1024, 4096, 16384, 65536)
+        // L1 hasta 64 KB, L2 hasta 512 KB, L3 hasta 4 MB, después la RAM.
+        val ns = doubleArrayOf(1.2, 1.2, 1.3, 3.5, 3.6, 3.8, 9.0, 10.0, 120.0, 150.0)
+        assertEquals(listOf(64, 512, 4096), CacheTopologyTest.latencySteps(sizes, ns))
+        assertEquals(emptyList<Int>(), CacheTopologyTest.latencySteps(emptyList(), DoubleArray(0)))
+    }
 }
