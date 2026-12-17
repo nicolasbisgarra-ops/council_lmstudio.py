@@ -37,6 +37,11 @@
         android:theme="@style/Theme.Trazo"
         android:usesCleartextTraffic="true">
 
+        <!-- IA en la GPU (OpenCL) y el NPU (Qualcomm) con LiteRT-LM y MediaPipe: bibliotecas del sistema, opcionales. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -47,6 +52,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Prueba de rendimiento (Ajustes › General). No cambia de tamaño al girar: la prueba sigue corriendo. -->
+        <activity
+            android:name=".bench.BenchmarkActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:label="Prueba de rendimiento" />
 
         <!-- Solo para compartir la imagen de lo copiado con el lazo (portapapeles); nada sale del equipo. -->
         <provider

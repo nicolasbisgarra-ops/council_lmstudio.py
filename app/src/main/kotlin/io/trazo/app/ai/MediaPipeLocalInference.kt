@@ -10,17 +10,28 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import io.trazo.app.perf.BackendGuard
+import io.trazo.app.perf.DeviceProfile
 import java.io.Closeable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Local text inference backed by Google's official MediaPipe Tasks GenAI Android SDK. */
+/**
+ * Local text inference backed by Google's official MediaPipe Tasks GenAI Android SDK.
+ *
+ * En los equipos de referencia (Snapdragon 8 Gen 3 y Dimensity 9400) usa la GPU; si la GPU falla al cargar se
+ * vuelve a la CPU sola, y si la app se cerró de golpe probándola ([BackendGuard]) ya no la intenta en ese equipo.
+ * [forcedBackend] lo usa la prueba de rendimiento para medir CPU y GPU por separado.
+ */
 class MediaPipeLocalInference(
     context: Context,
+    private val forcedBackend: Backend? = null,
     private val acquireModelLease: (LocalModel) -> Closeable = { Closeable {} },
 ) : LocalInference {
+    /** Dónde corre el modelo. */
+    enum class Backend { CPU, GPU }
     private val appContext = context.applicationContext
     private val generationMutex = Mutex()
     private val stateLock = Any()
@@ -34,6 +45,18 @@ class MediaPipeLocalInference(
     private var activeOutput: StringBuilder? = null
     private var activePartial: (String) -> Unit = {}
     private var generationId = 0L
+    private var loadedBackend: Backend? = null
+
+    /** Backend con el que quedó cargado el modelo (null si no hay modelo cargado). */
+    val activeBackend: Backend? get() = synchronized(stateLock) { loadedBackend }
+
+    /** Qué pasó al cargar: si la GPU se intentó y falló, por qué (para el informe de rendimiento). */
+    @Volatile var lastLoadNote: String = ""
+        private set
+
+    /** Milisegundos de la última carga del modelo. */
+    @Volatile var lastLoadMs: Double = Double.NaN
+        private set
 
     override val supportsVision: Boolean = false
 
@@ -91,6 +114,21 @@ class MediaPipeLocalInference(
         }
     }
 
+    /** Carga el modelo sin generar (la prueba de rendimiento mide la carga aparte). */
+    suspend fun preload(model: LocalModel) {
+        generationMutex.withLock { withContext(Dispatchers.IO) { ensureLoaded(model) } }
+    }
+
+    /** Cuántos tokens ocupa [text] para el modelo cargado (para calcular tokens por segundo). */
+    fun countTokens(text: String): Int? = synchronized(stateLock) { runCatching { inference?.sizeInTokens(text) }.getOrNull() }
+
+    private fun backendOrder(): List<Backend> {
+        forcedBackend?.let { return listOf(it) }
+        val guard = BackendGuard.get(appContext)
+        val gpuOk = DeviceProfile.current().family.knownGoodGpu && !guard.isBroken(GUARD_GPU)
+        return if (gpuOk) listOf(Backend.GPU, Backend.CPU) else listOf(Backend.CPU)
+    }
+
     private fun ensureLoaded(model: LocalModel): LlmInference {
         val canonical = model.modelFile.canonicalPath
         val outputLimit = model.maxOutputTokens.coerceIn(1, 8192)
@@ -100,29 +138,50 @@ class MediaPipeLocalInference(
             inference = null
             loadedPath = null
             loadedOutputLimit = null
+            loadedBackend = null
             modelLease?.close()
             modelLease = null
 
             val lease = acquireModelLease(model)
-
-            val created = try {
-                val options = LlmInference.LlmInferenceOptions.builder()
-                    .setModelPath(canonical)
-                    .setMaxTokens(outputLimit)
-                    .build()
-                LlmInference.createFromOptions(appContext, options)
-            } catch (failure: Throwable) {
-                runCatching { lease.close() }
-                throw IllegalStateException(
-                    "No se pudo cargar el modelo MediaPipe. Verificá que el archivo .task sea compatible con este dispositivo.",
-                    failure,
-                )
+            val notes = mutableListOf<String>()
+            var lastFailure: Throwable? = null
+            val started = System.nanoTime()
+            for (backend in backendOrder()) {
+                val created = try {
+                    val options = LlmInference.LlmInferenceOptions.builder()
+                        .setModelPath(canonical)
+                        .setMaxTokens(outputLimit)
+                        .setPreferredBackend(
+                            if (backend == Backend.GPU) LlmInference.Backend.GPU else LlmInference.Backend.CPU,
+                        )
+                        .build()
+                    if (backend == Backend.GPU) {
+                        BackendGuard.get(appContext).attempt(GUARD_GPU, "MediaPipe GPU ${model.modelFile.name}") {
+                            LlmInference.createFromOptions(appContext, options)
+                        }
+                    } else {
+                        LlmInference.createFromOptions(appContext, options)
+                    }
+                } catch (failure: Throwable) {
+                    lastFailure = failure
+                    notes += "$backend falló: ${failure.message ?: failure.javaClass.simpleName}"
+                    continue
+                }
+                inference = created
+                loadedPath = canonical
+                loadedOutputLimit = outputLimit
+                loadedBackend = backend
+                modelLease = lease
+                lastLoadMs = (System.nanoTime() - started) / 1e6
+                lastLoadNote = (notes + "corre en $backend").joinToString("; ")
+                return created
             }
-            inference = created
-            loadedPath = canonical
-            loadedOutputLimit = outputLimit
-            modelLease = lease
-            return created
+            runCatching { lease.close() }
+            lastLoadNote = notes.joinToString("; ")
+            throw IllegalStateException(
+                "No se pudo cargar el modelo MediaPipe. Verificá que el archivo .task sea compatible con este dispositivo.",
+                lastFailure,
+            )
         }
     }
 
@@ -213,6 +272,7 @@ class MediaPipeLocalInference(
             inference = null
             loadedPath = null
             loadedOutputLimit = null
+            loadedBackend = null
             modelLease?.close()
             modelLease = null
         }
@@ -220,5 +280,6 @@ class MediaPipeLocalInference(
 
     private companion object {
         val DIRECT_EXECUTOR = Executor { it.run() }
+        const val GUARD_GPU = "mediapipe-gpu"
     }
 }

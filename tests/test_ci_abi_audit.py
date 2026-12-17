@@ -41,6 +41,12 @@ class AbiTests(unittest.TestCase):
     def test_directory_zip_entries_are_accepted(self):
         self.make([('lib/',b''),('lib/arm64-v8a/',b''),('lib/arm64-v8a/libx.so',elf(2,183))])
         self.assertEqual(len(abi.audit(self.apk)),1)
+    def test_hexagon_skel_for_qualcomm_npu_ok(self):
+        self.make([('lib/arm64-v8a/libQnnHtpV75Skel.so',elf(1,164)),('lib/arm64-v8a/libQnnHtp.so',elf(2,183))])
+        self.assertEqual(len(abi.audit(self.apk,'arm64-v8a','libQnnHtp.so')),2)
+    def test_hexagon_only_with_skel_name(self):
+        self.make([('lib/arm64-v8a/libengine.so',elf(1,164))]);
+        with self.assertRaisesRegex(ValueError,'no coincide'):abi.audit(self.apk)
     def test_wrong_machine(self):
         self.make([('lib/arm64-v8a/libengine.so',elf(2,62))]);
         with self.assertRaisesRegex(ValueError,'no coincide'):abi.audit(self.apk)

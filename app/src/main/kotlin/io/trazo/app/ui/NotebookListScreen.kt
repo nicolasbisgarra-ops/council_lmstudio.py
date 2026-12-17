@@ -671,7 +671,11 @@ private fun NotebookCard(
                 if (cover != null) {
                     Image(cover, "Portada de ${nb.name}", Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop)
                 } else {
-                    PageThumbnail(nb.firstPage.allInk, nb.paper, colors, Modifier.fillMaxSize().clip(shape))
+                    // La primera hoja se decodifica acá, fuera del hilo principal, solo para las tarjetas que se ven.
+                    val ink by produceState(nb.thumbnail.inkIfDecoded, nb.thumbnail) {
+                        if (value == null) value = withContext(Dispatchers.Default) { nb.thumbnail.ink }
+                    }
+                    PageThumbnail(ink.orEmpty(), nb.paper, colors, Modifier.fillMaxSize().clip(shape))
                 }
                 // Papel: lomo de cuaderno a la izquierda; Suizo: una franja roja fina.
                 when (style) {

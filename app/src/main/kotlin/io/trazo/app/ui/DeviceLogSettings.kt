@@ -62,6 +62,9 @@ internal fun DeviceLogSettings(enabled: Boolean, onChange: (Boolean) -> Unit) {
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { context.startActivity(io.trazo.app.bench.BenchmarkActivity.intent(context)) }) {
+                Text("Prueba de rendimiento")
+            }
             OutlinedButton(onClick = {
                 scope.launch {
                     val file = withContext(Dispatchers.IO) { runCatching { log.exportFile(context.cacheDir) }.getOrNull() }

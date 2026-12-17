@@ -27,7 +27,7 @@ data class ModelDownloadRequest(
     init {
         validateModelSourceUrl(url)
         require(fileName == File(fileName).name && fileName.none { it == '\\' || it == '/' }) { "Invalid filename" }
-        require(fileName.substringAfterLast('.', "").lowercase() in setOf("task", "gguf", "mmproj")) { "Unsupported model format" }
+        require(fileName.substringAfterLast('.', "").lowercase() in setOf("task", "gguf", "litertlm", "mmproj")) { "Unsupported model format" }
         require(sha256 == null || SHA256.matches(sha256)) { "Expected SHA256 must be 64 hex digits" }
         require(expectedBytes == null || expectedBytes > 0) { "Expected length must be positive" }
         // A mutable or independent URL must have a content digest. A pinned Hugging Face

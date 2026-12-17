@@ -40,7 +40,7 @@ jobs:
           mkdir -p output
           set -o pipefail
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          ./gradlew --console=plain --stacktrace \
+          ./gradlew --console=plain --stacktrace -Ptrazo.abis=arm64-v8a,x86_64 \
             :core:test --rerun :ai:test --rerun :app:testDebugUnitTest --rerun 2>&1 | tee jvm-tests.log
           {
             echo "source_sha=$GITHUB_SHA"
@@ -53,9 +53,11 @@ jobs:
           if grep -qE '^> Task :(core:test|ai:test|app:testDebugUnitTest) (FROM-CACHE|UP-TO-DATE)' jvm-tests.log; then
             echo "Las pruebas JVM no se ejecutaron en este run" >&2; exit 1
           fi
+      # El emulador de CI es x86_64: esta APK lleva las dos ABIs. La que se instala en el teléfono (sin
+      # -Ptrazo.abis) lleva solo arm64-v8a.
       - name: APK
         run: >
-          ./gradlew --console=plain --stacktrace
+          ./gradlew --console=plain --stacktrace -Ptrazo.abis=arm64-v8a,x86_64
           :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Evidencias del motor (render JVM rotulado)
         if: always()
