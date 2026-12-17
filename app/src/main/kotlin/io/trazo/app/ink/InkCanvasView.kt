@@ -407,7 +407,9 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun invalidateContent() {
         cacheValid = false
-        dryNodeValid = false
+        // Durante un arrastre la base ya está grabada sin los trazos que se mueven: no hace falta regrabarla.
+        val drag = controller?.draggingIds
+        if (drag.isNullOrEmpty() || drag !== dryDragIds) dryNodeValid = false
         inkOverlayVersion = -1L
         invalidate()
     }
@@ -1088,6 +1090,8 @@ class InkCanvasView @JvmOverloads constructor(
     private var dryMathNode: android.graphics.RenderNode? = null
     private var dryNodeValid = false
     private var dryNodeVersion = -1L
+    // Trazos que faltan en la base porque se están arrastrando (ver [InkController.draggingIds]); null = base completa.
+    private var dryDragIds: Set<String>? = null
     private var dryNodeMath: List<InkStroke> = DRY_MATH_STALE
     private var dryBase: Array<InkStroke?> = emptyArray()
     private var dryBaseCount = 0
@@ -1153,11 +1157,16 @@ class InkCanvasView @JvmOverloads constructor(
         // Con textura la base mide lo que la textura; sin ella, la hoja. Cambiar de modo obliga a regrabar.
         val sized = if (layerScale > 0f) rasterDryLayer && node.width == layerPxW && node.height == layerPxH
         else !rasterDryLayer && node.width == w && node.height == h
-        if (!dryNodeValid || !sized || !node.hasDisplayList() || version != dryNodeVersion) {
+        // Arrastrando una selección: la hoja se graba una vez sin esos trazos y ellos se pintan encima en cada
+        // cuadro. Regrabarla entera en cada movimiento costaba 5–15 ms por cuadro (registro de la Tab S11).
+        val dragIds = c?.draggingIds.orEmpty()
+        val dragging = dragIds.isNotEmpty() && page != null
+        val contentStale = if (dragging) dragIds !== dryDragIds else version != dryNodeVersion || dryDragIds != null
+        if (!dryNodeValid || !sized || !node.hasDisplayList() || contentStale) {
             val recordStart = System.nanoTime()
-            val ink = page?.allInk.orEmpty()
+            val ink = if (dragging) page!!.allInk.filter { it.id !in dragIds } else page?.allInk.orEmpty()
             // Sin formas, allInk es la lista de trazos tal cual (los nuevos van al final).
-            val appendOnly = incrementalDryLayer && dryNodeValid && sized && node.hasDisplayList() &&
+            val appendOnly = incrementalDryLayer && !dragging && dryDragIds == null && dryNodeValid && sized && node.hasDisplayList() &&
                 page != null && ink === page.strokes && paper === dryPaper && paperColors === dryColors &&
                 sameImages(page.images) && DryAppend.canAppend(dryBase, dryBaseCount, ink)
             if (appendOnly) {
@@ -1212,6 +1221,7 @@ class InkCanvasView @JvmOverloads constructor(
             }
             dryNodeVersion = version
             dryNodeValid = true
+            dryDragIds = if (dragging) dragIds else null
         }
         if (math !== dryNodeMath || !mathNode.hasDisplayList() || mathNode.width != w || mathNode.height != h) {
             mathNode.setPosition(0, 0, w, h)
@@ -1243,6 +1253,7 @@ class InkCanvasView @JvmOverloads constructor(
             canvas.drawRenderNode(node)
         }
         if (dryTailCount > 0 && tail.hasDisplayList()) canvas.drawRenderNode(tail)
+        if (dragging) StrokePainter.drawAll(canvas, page!!.allInk.filter { it.id in dragIds }, paperColors.dark)
         if (math.isNotEmpty()) canvas.drawRenderNode(mathNode)
         canvas.restore()
         if (mode == Mode.NOTEBOOK && paperColors.border != 0) {

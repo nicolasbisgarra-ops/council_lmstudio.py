@@ -51,12 +51,34 @@ data class NotebookSummary(
     val name: String,
     val pageCount: Int,
     val updatedAt: Long,
-    val firstPage: Page,
+    /** La primera hoja para la miniatura; se decodifica recién cuando una tarjeta la pide. */
+    val thumbnail: Thumbnail,
     val paper: Paper = Paper.LINES,
     val folderId: String? = null,
     /** Archivo de la portada elegida; null muestra la primera hoja. */
     val coverFile: File? = null,
-)
+) {
+    /** Decodifica la primera hoja si todavía no se hizo: no llamar desde el hilo principal. */
+    val firstPage: Page get() = thumbnail.page
+}
+
+/**
+ * La primera hoja de un cuaderno, decodificada una sola vez y recién cuando hace falta. Antes la lista
+ * decodificaba las primeras hojas de todos los cuadernos antes de mostrarse: ~3 s en cada arranque en frío.
+ */
+class Thumbnail(private val json: String) {
+    /** La hoja, o una vacía si no se puede leer (la miniatura queda en blanco en vez de cerrar la app). */
+    val page: Page by lazy {
+        runCatching { TrazoFormat.decodePage(json) }
+            .onFailure { android.util.Log.w("Trazo", "Miniatura ilegible", it) }
+            .getOrElse { Page(id = "") }
+    }
+    @Volatile private var decodedInk: List<io.trazo.core.InkStroke>? = null
+    /** La tinta a dibujar en la miniatura; decodifica la hoja la primera vez. */
+    val ink: List<io.trazo.core.InkStroke> get() = decodedInk ?: page.allInk.also { decodedInk = it }
+    /** La tinta si ya se decodificó; null si todavía hay que decodificarla (fuera del hilo principal). */
+    val inkIfDecoded: List<io.trazo.core.InkStroke>? get() = decodedInk
+}
 
 /**
  * Persistencia local, offline. Cada cuaderno es un JSON versionado escrito de forma atómica
@@ -223,16 +245,19 @@ class TrazoRepository(root: File) {
     private val indexFile = AtomicFile(File(root, "notebook-index.json"))
     /** Lo que muestra el inicio por archivo de cuaderno; ver [NotebookIndex]. Se carga la primera vez. */
     private var index: HashMap<String, NotebookIndex.Entry>? = null
-    /** Las primeras hojas ya decodificadas, por archivo: volver al inicio no las decodifica otra vez. */
-    private val firstPages = HashMap<String, Pair<NotebookIndex.Entry, Page>>()
+    /** Las miniaturas por archivo: volver al inicio no decodifica otra vez las primeras hojas ya vistas. */
+    private val thumbnails = HashMap<String, Pair<NotebookIndex.Entry, Thumbnail>>()
 
     /**
      * Los cuadernos para la pantalla de inicio. Solo se leen enteros los archivos que cambiaron desde la
      * última vez (o todos, la primera vez que corre esta versión); el resto sale de `notebook-index.json`.
      */
     fun listNotebooks(now: Long = System.currentTimeMillis()): List<NotebookSummary> = locked {
-        val idx = index ?: HashMap(NotebookIndex.decode(runCatching { indexFile.readFully().toString(Charsets.UTF_8) }.getOrNull()))
-            .also { index = it }
+        val idx = index ?: run {
+            val t0 = android.os.SystemClock.uptimeMillis()
+            HashMap(NotebookIndex.decode(runCatching { indexFile.readFully().toString(Charsets.UTF_8) }.getOrNull()))
+                .also { ActionTrace.act("list:index n=${it.size}", (android.os.SystemClock.uptimeMillis() - t0).toFloat()) }
+        }.also { index = it }
         var dirty = false
         val seen = HashSet<String>()
         val out = notebooksDir.listFiles { f -> f.name.endsWith(".trazo.json") }.orEmpty().mapNotNull { f ->
@@ -247,15 +272,15 @@ class TrazoRepository(root: File) {
                     // Un archivo recién escrito puede cambiar dentro del mismo tic del reloj: no se guarda.
                     if (now - mod > 3_000L && it.pageCount > 0) { idx[f.name] = it; dirty = true }
                 }
-                val page = firstPages[f.name]?.takeIf { it.first == entry }?.second
-                    ?: entry.firstPage()!!.also { firstPages[f.name] = entry to it }
+                val thumb = thumbnails[f.name]?.takeIf { it.first == entry }?.second
+                    ?: Thumbnail(entry.firstPage.ifEmpty { error("sin hojas") }).also { thumbnails[f.name] = entry to it }
                 val (kind, image) = Covers.normalized(entry.coverKind, entry.coverImage)
                 val cover = image?.let { name -> File(coversDir, name) }?.takeIf { c -> kind == CoverKind.IMAGE && c.isFile }
-                NotebookSummary(entry.id, entry.name, entry.pageCount, entry.updatedAt, page, entry.paper, entry.folderId, cover)
+                NotebookSummary(entry.id, entry.name, entry.pageCount, entry.updatedAt, thumb, entry.paper, entry.folderId, cover)
             }.onFailure { android.util.Log.w("Trazo", "Cuaderno ilegible: ${f.name}", it) }.getOrNull()
         }
         if (idx.keys.retainAll(seen)) dirty = true
-        firstPages.keys.retainAll(seen)
+        thumbnails.keys.retainAll(seen)
         if (dirty) runCatching { write(indexFile, NotebookIndex.encode(idx.values)) }
         out.sortedByDescending { it.updatedAt }
     }

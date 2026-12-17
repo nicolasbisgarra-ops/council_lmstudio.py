@@ -200,6 +200,15 @@ class InkController(
     private var dragStartX = 0f
     private var dragStartY = 0f
     private var dragged = false
+    private var dragIdSet: Set<String> = emptySet()
+
+    /**
+     * Ids de los trazos que se están arrastrando o escalando ahora (vacío si no hay arrastre, o si la selección
+     * lleva imágenes). Mientras dura, el lienzo pinta la hoja sin ellos una sola vez y los dibuja encima en cada
+     * cuadro: antes regrababa la hoja entera (papel y textura incluidos) en cada movimiento del lápiz.
+     */
+    val draggingIds: Set<String>
+        get() = if (dragged && dragImages.isEmpty() && (mode == Mode.MOVE_SELECTION || mode == Mode.SCALE_SELECTION)) dragIdSet else emptySet()
 
     // Forma dinámica (paramétrica) seleccionada; excluye a [selection].
     var selectedShapeId: String? = null
@@ -1244,6 +1253,7 @@ class InkController(
     private fun startDrag(m: Mode, bounds: Bounds) {
         mode = m
         dragOriginals = selection.mapNotNull { page.find(it) }
+        dragIdSet = dragOriginals.mapTo(HashSet()) { it.id }
         dragImages = selectedImages()
         dragBounds = bounds
     }
@@ -1305,6 +1315,7 @@ class InkController(
         pendingConvert = null
         lassoPoints.clear()
         dragOriginals = emptyList()
+        dragIdSet = emptySet()
         dragImages = emptyList()
         dragBounds = null
         contactTool = null

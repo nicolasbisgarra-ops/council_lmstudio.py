@@ -243,8 +243,11 @@ object DeviceStateLog {
             val peak = heap.maxBy { it.heapUsedMb }
             line("Memoria: pico ${peak.heapUsedMb}/${peak.heapMaxMb} MB de heap (${peak.screen}); RAM libre mín ${heap.filter { it.ramAvailMb >= 0 }.minOfOrNull { it.ramAvailMb } ?: -1} MB")
         }
-        val lows = sorted.count { it.lowMemory || it.event.startsWith("trim:") }
+        // trim:20 (TRIM_MEMORY_UI_HIDDEN) solo dice que la app pasó a segundo plano: no es falta de memoria.
+        val lows = sorted.count { it.lowMemory || (it.event.startsWith("trim:") && it.event != "trim:20") }
         if (lows > 0) line("Avisos de poca memoria: $lows")
+        val hidden = sorted.count { it.event == "trim:20" }
+        if (hidden > 0) line("Veces que pasó a segundo plano: $hidden")
 
         val thermal = sorted.filter { it.thermal >= 0 }
         if (thermal.isNotEmpty()) {
