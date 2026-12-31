@@ -62,7 +62,7 @@ fun SelectionMenu(vm: EditorViewModel, onCustomColor: () -> Unit) {
     val bottom = b.bottom * scale + vm.viewport.ty
     var colors by remember { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = LocalUiStyle.current.menuShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shadowElevation = 8.dp,
         modifier = Modifier.layout { measurable, constraints ->
@@ -140,7 +140,7 @@ fun PasteMenu(
     onPasteImage: () -> Unit = {},
 ) {
     Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.width(1.dp)) {
-        DropdownMenu(expanded = true, onDismissRequest = onDismiss, shape = RoundedCornerShape(16.dp)) {
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss, shape = LocalUiStyle.current.menuShape) {
             DropdownMenuItem(
                 text = { Text(if (canPaste) "Pegar" else "Nada copiado todavía") },
                 leadingIcon = { Icon(TrazoIcons.Paste, null, tint = CopyColor) },

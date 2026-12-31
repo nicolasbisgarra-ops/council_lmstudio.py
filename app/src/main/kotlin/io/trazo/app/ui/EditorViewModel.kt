@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import io.trazo.ai.AiReviewPrompt
 import android.content.ContentResolver
 import android.net.Uri
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -183,7 +184,7 @@ class EditorViewModel(
             io.trazo.app.data.ActionTrace.act("ink:" + (e::class.simpleName ?: "event"))
             when (e) {
                 InkEvent.PageChanged -> {
-                    revision++; mathExplanation = null; if (!attaching) markDirty()
+                    revision++; mathExplanation = null; if (!attaching) { lastInkAt = android.os.SystemClock.uptimeMillis(); markDirty() }
                     // Una marca de la IA se va sola si cambian los trazos de su renglón.
                     AiNotes.prune(page.ai, page.allInk).let { if (it !== page.ai) setAi(it) }
                     activeReviewTicket?.let { ticket ->
@@ -228,8 +229,14 @@ class EditorViewModel(
         }
     }
 
-    val pageCount: Int get() = notebook?.pageCount ?: 0
-    val paper: Paper get() = notebook?.paper ?: Paper.LINES
+    // Derivados: el autoguardado reemplaza el cuaderno y quien solo mira esto no se recompone.
+    private val pageCountState = derivedStateOf { notebook?.pageCount ?: 0 }
+    val pageCount: Int get() = pageCountState.value
+    private val paperState = derivedStateOf { notebook?.paper ?: Paper.LINES }
+    val paper: Paper get() = paperState.value
+    /** Último cambio de la hoja (uptime): lo que flota sobre ella ignora los toques de la palma. */
+    var lastInkAt = -60_000L
+        private set
 
     fun applySettings(s: TrazoSettings, density: Float) {
         io.trazo.app.data.ActionTrace.act("vm:applySettings")

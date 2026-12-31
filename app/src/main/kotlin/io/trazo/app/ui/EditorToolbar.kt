@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,7 +83,7 @@ sealed interface ColorTarget {
 }
 
 /** Paneles de la barra: uno por herramienta con ajustes, más el de la hoja. */
-private enum class BarPanel { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPE, PAPER }
+internal enum class BarPanel { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPE, PAPER }
 
 private fun EditorTool.panel(): BarPanel? = when (this) {
     EditorTool.PEN -> BarPanel.PEN
@@ -140,7 +141,8 @@ fun EditorTopBar(
 ) {
     var panel by remember { mutableStateOf<BarPanel?>(null) }
     val scheme = MaterialTheme.colorScheme
-    Surface(color = scheme.surfaceContainer, shadowElevation = 3.dp) {
+    Probe("bar")
+    Surface(color = scheme.surfaceContainer, shadowElevation = 3.dp, shape = edgeBarShape(LocalUiStyle.current, atTop)) {
         BoxWithConstraints(if (atTop) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding()) {
             val layout = ToolbarPreferences.layoutForWidth(maxWidth.value, androidx.compose.ui.platform.LocalDensity.current.fontScale)
             val compact = layout != ToolbarLayoutMode.WIDE_SINGLE_ROW
@@ -150,8 +152,8 @@ fun EditorTopBar(
                 NavGroup(vm, title, actions, Modifier.widthIn(max = if (compact) 400.dp else 240.dp), chromeButtonSize)
             }
             val history: @Composable () -> Unit = {
-                ToolButton(TrazoIcons.Undo, "Deshacer", onClick = vm::undo, enabled = vm.canUndo, size = chromeButtonSize)
-                ToolButton(TrazoIcons.Redo, "Rehacer", onClick = vm::redo, enabled = vm.canRedo, size = chromeButtonSize)
+                UndoButton(vm, chromeButtonSize)
+                RedoButton(vm, chromeButtonSize)
                 ToolButton(AiStarsIcon, "Modo IA", onClick = actions.onAi, tint = Color.Unspecified, size = chromeButtonSize)
             }
             // Mantener los grupos completos deja el rail inferior desplazable sin cortar acciones.
@@ -159,20 +161,7 @@ fun EditorTopBar(
                 ToolsGroup(vm, settings, update, actions, panel) { panel = it }
             }
             // Grupo aparte: en teléfono baja de renglón entero y no empuja «Insertar patrón» fuera del borde.
-            val modeGroup: @Composable () -> Unit = {
-                ToolButton(
-                    TrazoIcons.Wand, if (settings.gesturesEnabled) "Gestos activados" else "Gestos desactivados",
-                    onClick = { update { it.copy(gesturesEnabled = !it.gesturesEnabled) } },
-                    selected = settings.gesturesEnabled,
-                )
-                ToolButton(
-                    TrazoIcons.Align, if (settings.autoAlign) "Auto-alineado activado" else "Auto-alineado desactivado",
-                    onClick = { update { it.copy(autoAlign = !it.autoAlign) } },
-                    selected = settings.autoAlign,
-                )
-                RowsWheel(settings.rows, onChange = { n -> update { it.copy(rows = n) } })
-                ToolButton(TrazoIcons.Patterns, "Insertar patrón", onClick = actions.onInsert)
-            }
+            val modeGroup: @Composable () -> Unit = { ModeButtons(settings, update, actions.onInsert) }
             val colorGroup: @Composable () -> Unit = { ColorStrip(vm, settings, actions) }
             val viewGroup: @Composable () -> Unit = {
                 ZoomGroup(vm, actions)
@@ -238,6 +227,19 @@ fun EditorTopBar(
     }
 }
 
+// Deshacer y rehacer leen el historial cada trazo: solo ellos se recomponen, y solo si cambia.
+@Composable
+internal fun UndoButton(vm: EditorViewModel, size: Dp = 40.dp) {
+    val enabled by remember(vm) { derivedStateOf { vm.canUndo } }
+    ToolButton(TrazoIcons.Undo, "Deshacer", onClick = vm::undo, enabled = enabled, size = size)
+}
+
+@Composable
+internal fun RedoButton(vm: EditorViewModel, size: Dp = 40.dp) {
+    val enabled by remember(vm) { derivedStateOf { vm.canRedo } }
+    ToolButton(TrazoIcons.Redo, "Rehacer", onClick = vm::redo, enabled = enabled, size = size)
+}
+
 @Composable
 private fun NavGroup(vm: EditorViewModel, title: String, actions: EditorActions, modifier: Modifier = Modifier, buttonSize: Dp = 40.dp) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -257,16 +259,39 @@ private fun NavGroup(vm: EditorViewModel, title: String, actions: EditorActions,
                 maxLines = 1,
             )
         }
-        ToolButton(
-            Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Página anterior",
-            onClick = { vm.goToPage(vm.pageIndex - 1) }, enabled = vm.pageIndex > 0, size = buttonSize,
-        )
-        if (vm.pageIndex < vm.pageCount - 1) {
-            ToolButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Página siguiente", onClick = { vm.goToPage(vm.pageIndex + 1) }, size = buttonSize)
-        } else {
-            ToolButton(Icons.Filled.Add, "Nueva página", onClick = vm::addPage, size = buttonSize)
-        }
+        PageButtons(vm, buttonSize)
     }
+}
+
+/** Página anterior y siguiente (o nueva, si es la última). */
+@Composable
+internal fun PageButtons(vm: EditorViewModel, size: Dp) {
+    ToolButton(
+        Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Página anterior",
+        onClick = { vm.goToPage(vm.pageIndex - 1) }, enabled = vm.pageIndex > 0, size = size,
+    )
+    if (vm.pageIndex < vm.pageCount - 1) {
+        ToolButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Página siguiente", onClick = { vm.goToPage(vm.pageIndex + 1) }, size = size)
+    } else {
+        ToolButton(Icons.Filled.Add, "Nueva página", onClick = { vm.addPage() }, size = size)
+    }
+}
+
+/** Gestos, auto-alineado, renglones e insertar patrón. */
+@Composable
+internal fun ModeButtons(settings: TrazoSettings, update: ((TrazoSettings) -> TrazoSettings) -> Unit, onInsert: () -> Unit) {
+    ToolButton(
+        TrazoIcons.Wand, if (settings.gesturesEnabled) "Gestos activados" else "Gestos desactivados",
+        onClick = { update { it.copy(gesturesEnabled = !it.gesturesEnabled) } },
+        selected = settings.gesturesEnabled,
+    )
+    ToolButton(
+        TrazoIcons.Align, if (settings.autoAlign) "Auto-alineado activado" else "Auto-alineado desactivado",
+        onClick = { update { it.copy(autoAlign = !it.autoAlign) } },
+        selected = settings.autoAlign,
+    )
+    RowsWheel(settings.rows, onChange = { n -> update { it.copy(rows = n) } })
+    ToolButton(TrazoIcons.Patterns, "Insertar patrón", onClick = onInsert)
 }
 
 /** Pluma, resaltador, goma, lazo, formas y mano. Tocar la herramienta elegida abre sus ajustes. */
@@ -282,14 +307,20 @@ private fun ToolsGroup(
     toolItems(vm, settings, update, actions, panel, setPanel).forEach { it() }
 }
 
+/** Cómo se dibuja el botón de una herramienta; los estilos con nombres usan otro. */
+internal typealias ToolItemButton = @Composable (
+    icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit,
+) -> Unit
+
 /** Cada herramienta de [ToolsGroup] por separado, en el orden elegido en Preferencias. */
-private fun toolItems(
+internal fun toolItems(
     vm: EditorViewModel,
     settings: TrazoSettings,
     update: ((TrazoSettings) -> TrazoSettings) -> Unit,
     actions: EditorActions,
     panel: BarPanel?,
     setPanel: (BarPanel?) -> Unit,
+    button: ToolItemButton? = null,
 ): List<@Composable () -> Unit> {
     val tools = listOf(
         Triple(EditorTool.PEN, TrazoIcons.Pen, "Pluma"),
@@ -302,10 +333,11 @@ private fun toolItems(
     return settings.toolbarTools.mapNotNull { wanted -> tools.firstOrNull { it.first == wanted } }.map { (tool, icon, label) ->
         val own = tool.panel()
         val item: @Composable () -> Unit = { Box {
-            ToolButton(
-                icon, label,
-                onClick = { if (vm.editorTool == tool && own != null) setPanel(own) else vm.selectTool(tool) },
-                onLongClick = { vm.selectTool(tool); if (own != null) setPanel(own) },
+            val onClick = { if (vm.editorTool == tool && own != null) setPanel(own) else vm.selectTool(tool) }
+            val onLongClick = { vm.selectTool(tool); if (own != null) setPanel(own) }
+            if (button != null) button(icon, label, vm.editorTool == tool, onClick, onLongClick)
+            else ToolButton(
+                icon, label, onClick = onClick, onLongClick = onLongClick,
                 selected = vm.editorTool == tool,
                 size = settings.toolbarButtonSize.dp.dp,
             )
@@ -342,18 +374,20 @@ internal fun PanelMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Compo
 
 /** Colores rápidos: tocar elige (o recolorea la selección); mantener apretado cambia ese color. */
 @Composable
-private fun ColorStrip(vm: EditorViewModel, settings: TrazoSettings, actions: EditorActions) {
+internal fun ColorStrip(
+    vm: EditorViewModel,
+    settings: TrazoSettings,
+    actions: EditorActions,
+    max: Int = Int.MAX_VALUE,
+    square: Boolean = false,
+) {
     val highlighter = vm.editorTool == EditorTool.HIGHLIGHTER
     val colors = if (highlighter) HighlighterPalette.take(settings.quickColors.size) else settings.quickColors
     val current = if (highlighter) settings.highlighterColor else settings.penColor
-    colors.forEachIndexed { i, c ->
-        ColorDot(
-            c,
-            selected = c == current,
-            onClick = { actions.onQuickColor(c) },
-            size = 22.dp,
-            onLongClick = if (highlighter) null else ({ actions.onPickColor(ColorTarget.Quick(i)) }),
-        )
+    colors.take(max).forEachIndexed { i, c ->
+        val onLong = if (highlighter) null else ({ actions.onPickColor(ColorTarget.Quick(i)) })
+        if (square) SquareSwatch(c, c == current, { actions.onQuickColor(c) }, onLong)
+        else ColorDot(c, selected = c == current, onClick = { actions.onQuickColor(c) }, size = 22.dp, onLongClick = onLong)
     }
     RainbowDot(
         onClick = { actions.onPickColor(if (highlighter) ColorTarget.Highlighter else ColorTarget.Pen) },
@@ -363,7 +397,7 @@ private fun ColorStrip(vm: EditorViewModel, settings: TrazoSettings, actions: Ed
 }
 
 @Composable
-private fun ZoomGroup(vm: EditorViewModel, actions: EditorActions) {
+internal fun ZoomGroup(vm: EditorViewModel, actions: EditorActions) {
     ToolButton(TrazoIcons.ZoomOut, "Alejar", onClick = { actions.onZoom(1f / 1.25f) }, size = 36.dp)
     Box(
         Modifier
@@ -543,7 +577,7 @@ fun ShapeInspector(vm: EditorViewModel, shape: ParametricShape, modifier: Modifi
     val range = ParametricGeometry.MIN_SIZE..600f
     val done = { vm.commitShapeEdit() }
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = LocalUiStyle.current.menuShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 6.dp,
         modifier = modifier.widthIn(max = 420.dp),
@@ -578,7 +612,7 @@ fun ShapeInspector(vm: EditorViewModel, shape: ParametricShape, modifier: Modifi
 }
 
 @Composable
-private fun PaperPanel(vm: EditorViewModel, settings: TrazoSettings, update: ((TrazoSettings) -> TrazoSettings) -> Unit) {
+internal fun PaperPanel(vm: EditorViewModel, settings: TrazoSettings, update: ((TrazoSettings) -> TrazoSettings) -> Unit) {
     ToolPanel("Hoja") {
         SectionLabel("Fondo de este cuaderno")
         ChoiceRow(Paper.entries, vm.paper, ::paperName, vm::setPaper)
@@ -596,7 +630,7 @@ private fun Hint(text: String) {
 // ------------------------------------------------------------------ menú
 
 @Composable
-private fun EditorMenu(vm: EditorViewModel, actions: EditorActions, buttonSize: Dp = 40.dp) {
+internal fun EditorMenu(vm: EditorViewModel, actions: EditorActions, buttonSize: Dp = 40.dp) {
     var open by remember { mutableStateOf(false) }
     fun item(text: String, icon: ImageVector?, enabled: Boolean = true, action: () -> Unit): @Composable () -> Unit = {
         DropdownMenuItem(
@@ -763,10 +797,10 @@ fun CompactToolbar(
                 ToolButton(Icons.Filled.Add, "Nueva página", onClick = { vm.addPage() })
             }
         }
-        add { ToolButton(TrazoIcons.Undo, "Deshacer", onClick = vm::undo, enabled = vm.canUndo) }
-        add { ToolButton(TrazoIcons.Redo, "Rehacer", onClick = vm::redo, enabled = vm.canRedo) }
+        add { UndoButton(vm) }
+        add { RedoButton(vm) }
         add { ToolButton(AiStarsIcon, "Modo IA", onClick = actions.onAi, tint = Color.Unspecified) }
-        addAll(toolItems(vm, settings, update, actions, panel) { panel = it })
+        addAll(toolItems(vm, settings, update, actions, panel, { panel = it }))
         add {
             ToolButton(
                 TrazoIcons.Wand, if (settings.gesturesEnabled) "Gestos activados" else "Gestos desactivados",
