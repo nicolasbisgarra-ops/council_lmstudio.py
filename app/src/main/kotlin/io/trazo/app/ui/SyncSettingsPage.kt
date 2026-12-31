@@ -8,6 +8,8 @@ import io.trazo.app.sync.NearbyLink
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
@@ -26,10 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,12 +54,20 @@ import io.trazo.core.sync.PairingQr
 import kotlinx.coroutines.delay
 
 /** Sincronización entre los dispositivos del usuario: vincular con un código y ver el estado. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SyncSettingsPage() {
     val sync = LocalContext.current.trazo.sync
     val state by sync.state.collectAsState()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(1_000); now = System.currentTimeMillis() } }
+    // El reloj de 1 s corre solo mientras hay un código en pantalla (su cuenta regresiva).
+    LaunchedEffect(state.pairing?.code, state.peers) {
+        now = System.currentTimeMillis()
+        while (state.pairing != null) {
+            delay(1_000)
+            now = System.currentTimeMillis()
+        }
+    }
 
     PrefCard("Sincronización") {
         SwitchRow(
@@ -149,7 +157,7 @@ internal fun SyncSettingsPage() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = { sync.cancelCode() }) { Text("Cancelar") }
+            StyledButton(kind = ButtonKind.TEXT, onClick = { sync.cancelCode() }) { Text("Cancelar") }
         } else if (entering) {
             var code by rememberSaveable { mutableStateOf("") }
             var address by rememberSaveable { mutableStateOf("") }
@@ -172,10 +180,10 @@ internal fun SyncSettingsPage() {
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { sync.link(code, address) }, enabled = !state.linking && PairingCode.normalize(code) != null) {
+                StyledButton(onClick = { sync.link(code, address) }, enabled = !state.linking && PairingCode.normalize(code) != null) {
                     Text(if (state.linking) "Vinculando…" else "Vincular")
                 }
-                TextButton(onClick = { entering = false }) { Text("Cancelar") }
+                StyledButton(kind = ButtonKind.TEXT, onClick = { entering = false }) { Text("Cancelar") }
             }
             if (state.config.bluetooth && state.bluetoothDevices.isNotEmpty()) {
                 Text(
@@ -184,7 +192,8 @@ internal fun SyncSettingsPage() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 state.bluetoothDevices.take(6).forEach { d ->
-                    OutlinedButton(
+                    StyledButton(
+                        kind = ButtonKind.OUTLINED,
                         onClick = { sync.linkBluetooth(code, d.address) },
                         enabled = !state.linking && PairingCode.normalize(code) != null,
                         modifier = Modifier.fillMaxWidth(),
@@ -197,11 +206,11 @@ internal fun SyncSettingsPage() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { sync.showCode() }) { Text("Mostrar código") }
-                OutlinedButton(onClick = { entering = true }) { Text("Ingresar código") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StyledButton(kind = ButtonKind.OUTLINED, onClick = { sync.showCode() }) { Text("Mostrar código") }
+                StyledButton(kind = ButtonKind.OUTLINED, onClick = { entering = true }) { Text("Ingresar código") }
             }
-            Button(
+            StyledButton(
                 onClick = {
                     scanner.launch(
                         ScanOptions()
@@ -241,10 +250,10 @@ internal fun SyncSettingsPage() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 p.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { sync.syncNow() }, enabled = state.config.enabled && !p.running) { Text("Sincronizar ahora") }
-                    TextButton(onClick = { adding = p.peer.deviceId }) { Text("Dirección") }
-                    TextButton(onClick = { forgetting = p.peer.deviceId }) { Text("Olvidar") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StyledButton(kind = ButtonKind.TEXT, onClick = { sync.syncNow() }, enabled = state.config.enabled && !p.running) { Text("Sincronizar ahora") }
+                    StyledButton(kind = ButtonKind.TEXT, onClick = { adding = p.peer.deviceId }) { Text("Dirección") }
+                    StyledButton(kind = ButtonKind.TEXT, onClick = { forgetting = p.peer.deviceId }) { Text("Olvidar") }
                 }
             }
         }

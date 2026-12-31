@@ -4,11 +4,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -55,6 +58,7 @@ import kotlinx.coroutines.delay
  * color ([AmbiguityLayout.colors]: el fijo del signo si tiene, como el menos en rojo; si no, uno de la
  * paleta), así división y menos, que se dibujan igual, se distinguen de un vistazo.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AmbiguityBubble(
     amb: InkEvent.Ambiguous,
@@ -100,26 +104,20 @@ fun AmbiguityBubble(
             }
         },
     ) {
-        Box {
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                amb.options.take(2).forEachIndexed { i, m ->
-                    if (i > 0) Box(Modifier.width(1.dp).height(72.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    Option(
-                        m.pattern,
-                        tint = tints.getOrNull(i),
-                        progress = if (hovered == m.pattern) progress.value else 0f,
-                        checked = picked == m.pattern,
-                        onHover = { inside -> if (picked == null) hovered = if (inside) m.pattern else if (hovered == m.pattern) null else hovered },
-                        onClick = { if (picked == null) picked = m.pattern },
-                    )
-                }
+        // Si no entran al lado (hoja angosta o letra grande), bajan de renglón sin cortarse.
+        FlowRow(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            amb.options.take(2).forEachIndexed { i, m ->
+                Option(
+                    m.pattern,
+                    tint = tints.getOrNull(i),
+                    progress = if (hovered == m.pattern) progress.value else 0f,
+                    checked = picked == m.pattern,
+                    onHover = { inside -> if (picked == null) hovered = if (inside) m.pattern else if (hovered == m.pattern) null else hovered },
+                    onClick = { if (picked == null) picked = m.pattern },
+                )
             }
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape)
-                    .clickable { onChoose(null) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Conservar mi escritura", modifier = Modifier.size(14.dp))
+            IconButton(onClick = { onChoose(null) }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = "Conservar mi escritura", modifier = Modifier.size(20.dp))
             }
         }
     }

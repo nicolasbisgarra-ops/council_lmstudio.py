@@ -1,25 +1,16 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package io.trazo.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -73,21 +64,14 @@ fun StudySessionScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -
         )
     }
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Modo examen") }, navigationIcon = {
-            TextButton(onClick = onBack) { Text("Volver") }
-        })
-    }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+    Scaffold(topBar = { BackBar("Modo examen", onBack) }) { padding ->
+        ReadingColumn(padding) {
             actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             when {
                 state.examRecoveryLocked -> {
                     Text("Examen bloqueado: datos dañados", style = MaterialTheme.typography.headlineSmall)
                     Text("Por seguridad, la IA y la calculadora continúan deshabilitadas. Podés volver a tus hojas sin perder tinta.")
-                    Button(onClick = { showRecoveryConfirmation = true }) { Text("Recuperar sesión") }
+                    StyledButton(onClick = { showRecoveryConfirmation = true }) { Text("Recuperar sesión") }
                 }
                 state.examFinished -> {
                     Text(if (state.examFinishReason == ExamFinishReason.TIMEOUT) "Tiempo agotado" else "Resultado",
@@ -99,7 +83,7 @@ fun StudySessionScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -
                             "Tu respuesta: ${state.examAnswers.getOrNull(i).orEmpty().ifBlank { "(sin respuesta)" }}\n" +
                             "Respuesta: ${exercise.correctAnswer}. ${exercise.explanation}")
                     }
-                    Button(onClick = { attempt { store.clearSession() } }) { Text("Cerrar resultado") }
+                    StyledButton(onClick = { attempt { store.clearSession() } }) { Text("Cerrar resultado") }
                 }
                 state.examActive -> {
                     // clockPulse forces the preview to update once a second without writing to disk.
@@ -117,17 +101,17 @@ fun StudySessionScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -
                     val exercise = state.currentExercise
                     if (exercise == null) {
                         Text("Respondiste todas las preguntas. Entrega el examen para ver el resultado.")
-                        Button(onClick = { attempt { store.finishExam() } }) { Text("Entregar examen") }
+                        StyledButton(onClick = { attempt { store.finishExam() } }) { Text("Entregar examen") }
                     } else {
                         Text("Pregunta ${state.index + 1} de ${state.exercises.size}", style = MaterialTheme.typography.titleMedium)
                         Text(exercise.prompt, style = MaterialTheme.typography.headlineSmall)
                         var answer by rememberSaveable(exercise.id) { mutableStateOf(state.examAnswers.getOrNull(state.index).orEmpty()) }
                         OutlinedTextField(value = answer, onValueChange = { answer = it }, label = { Text("Tu respuesta") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Button(onClick = { attempt { store.submitExamAnswer(answer) } }) {
+                        StyledButton(onClick = { attempt { store.submitExamAnswer(answer) } }) {
                             Text(if (state.index == state.exercises.lastIndex) "Guardar última respuesta" else "Guardar y continuar")
                         }
-                        TextButton(onClick = { attempt { store.submitExamAnswer("") } }) { Text("Dejar en blanco") }
+                        StyledButton(onClick = { attempt { store.submitExamAnswer("") } }, kind = ButtonKind.TEXT) { Text("Dejar en blanco") }
                     }
                     Text("Las ayudas dentro de Trazo están bloqueadas hasta entregar o agotar el tiempo. Salir de esta pantalla NO termina el examen.",
                         style = MaterialTheme.typography.bodySmall)
@@ -136,13 +120,8 @@ fun StudySessionScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -
                 else -> {
                     Text("Examen de 5 preguntas", style = MaterialTheme.typography.headlineSmall)
                     Text("Elegí la duración. Las ayudas IA y calculadora de Trazo quedan bloqueadas. No bloquea otras aplicaciones Android.")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (option in listOf(0, 30, 60)) {
-                            FilterChip(selected = duration == option, onClick = { duration = option },
-                                label = { Text(if (option == 0) "Sin límite" else "$option min") })
-                        }
-                    }
-                    Button(onClick = { attempt {
+                    ChoiceRow(listOf(0, 30, 60), duration, { if (it == 0) "Sin límite" else "$it min" }, { duration = it })
+                    StyledButton(onClick = { attempt {
                         store.startExam(errorNotes, System.nanoTime(), durationMinutes = duration.takeIf { it > 0 })
                     } }) { Text("Empezar examen") }
                 }

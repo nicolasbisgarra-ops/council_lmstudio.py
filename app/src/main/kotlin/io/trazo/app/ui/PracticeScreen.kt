@@ -1,19 +1,11 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package io.trazo.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import io.trazo.app.data.StudyMode
 import io.trazo.app.data.StudyStore
 import io.trazo.core.AiNote
@@ -41,13 +32,8 @@ fun PracticeScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -> Un
         }
     }
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Práctica") }, navigationIcon = { TextButton(onClick = onBack) { Text("Atrás") } })
-    }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+    Scaffold(topBar = { BackBar("Práctica", onBack, backText = "Atrás") }) { padding ->
+        ReadingColumn(padding) {
             failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             when {
                 state.examActive -> Text("Hay un examen activo. Termínalo antes de iniciar una práctica.", color = MaterialTheme.colorScheme.error)
@@ -68,13 +54,13 @@ fun PracticeScreen(store: StudyStore, errorNotes: List<AiNote>, onBack: () -> Un
                             singleLine = true,
                             enabled = state.practiceCorrect != true,
                         )
-                        Button(onClick = { runCatching { store.submitPracticeAnswer(answer) }.onSuccess { failure = null }.onFailure { failure = it.message } }, enabled = state.practiceCorrect != true && answer.isNotBlank()) {
+                        StyledButton(onClick = { runCatching { store.submitPracticeAnswer(answer) }.onSuccess { failure = null }.onFailure { failure = it.message } }, enabled = state.practiceCorrect != true && answer.isNotBlank()) {
                             Text("Comprobar")
                         }
                         when (state.practiceCorrect) {
                             true -> {
                                 Text("Correcto. ${exercise.explanation}", color = MaterialTheme.colorScheme.primary)
-                                Button(onClick = { runCatching { store.startPractice(errorNotes, System.nanoTime()) }.onSuccess { failure = null }.onFailure { failure = it.message } }) { Text("Otro ejercicio") }
+                                StyledButton(onClick = { runCatching { store.startPractice(errorNotes, System.nanoTime()) }.onSuccess { failure = null }.onFailure { failure = it.message } }) { Text("Otro ejercicio") }
                             }
                             false -> Text("Aún no. Revisa los signos y vuelve a intentarlo.", color = MaterialTheme.colorScheme.error)
                             null -> Unit

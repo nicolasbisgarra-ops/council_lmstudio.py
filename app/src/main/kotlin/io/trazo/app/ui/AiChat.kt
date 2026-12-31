@@ -5,6 +5,18 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -39,7 +51,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,7 +69,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -147,21 +158,35 @@ private fun AiChatContent(vm: EditorViewModel, onFontSp: (Float) -> Unit, modifi
     rememberLatex()
     val chatSp = LocalChatSp.current
     val messages = vm.chatMessages
-    val streaming = vm.chatStreaming
+    // El texto que va llegando se lee solo en [StreamingReply]: cada fragmento no rearma el panel.
+    val replying by remember(vm) { derivedStateOf { vm.chatStreaming != null } }
     val busy = vm.chatBusy
     val list = rememberLazyListState()
     var draft by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
-    val count = messages.size + (if (streaming != null) 1 else 0)
-    LaunchedEffect(count, (streaming?.length ?: 0) / 120) {
-        if (count > 0) list.animateScrollToItem(count - 1)
+    val count = messages.size + (if (replying) 1 else 0)
+    LaunchedEffect(count) {
+        if (count == 0) return@LaunchedEffect
+        snapshotFlow { (vm.chatStreaming?.length ?: 0) / 120 }.collectLatest { list.animateScrollToItem(count - 1) }
     }
     Surface(modifier, color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, shadowElevation = 6.dp) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(AiStarsIcon, null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Chat", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+        BoxWithConstraints(Modifier.fillMaxSize().keyboardPadding()) {
+        // En un panel angosto se quita el título; con el teclado abierto y poco alto, las filas de atajos.
+        val narrow = maxWidth < 300.dp
+        val short = typing && maxHeight < 360.dp
+        // El margen derecho deja libre el asa de cambiar el ancho.
+        Column(Modifier.fillMaxSize().padding(end = 8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = if (narrow) 0.dp else 12.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (narrow) Spacer(Modifier.weight(1f))
+                else {
+                    Icon(AiStarsIcon, null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Chat", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val action = Modifier.size(if (narrow) 40.dp else 48.dp)
                 IconButton(onClick = { onFontSp((chatSp - 2f).coerceIn(CHAT_SP_MIN, CHAT_SP_MAX)) }, enabled = chatSp > CHAT_SP_MIN, modifier = Modifier.size(36.dp)) {
                     Text("A−", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
@@ -169,20 +194,17 @@ private fun AiChatContent(vm: EditorViewModel, onFontSp: (Float) -> Unit, modifi
                     Text("A+", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 }
                 var showShare by remember { mutableStateOf(false) }
-                IconButton(onClick = { showShare = true }) {
+                IconButton(onClick = { showShare = true }, modifier = action) {
                     Icon(Icons.Filled.Share, contentDescription = "Ver en otro dispositivo")
                 }
                 if (showShare) WebShareDialog { showShare = false }
-                IconButton(onClick = vm::restartChat, enabled = !busy) { Icon(Icons.Filled.Refresh, contentDescription = "Revisar de nuevo") }
-                IconButton(onClick = vm::closeChat) { Icon(Icons.Filled.Close, contentDescription = "Plegar el chat") }
+                IconButton(onClick = vm::restartChat, enabled = !busy, modifier = action) { Icon(Icons.Filled.Refresh, contentDescription = "Revisar de nuevo") }
+                IconButton(onClick = vm::closeChat, modifier = action) { Icon(Icons.Filled.Close, contentDescription = "Plegar el chat") }
             }
             // Cómo contesta el chat: vale para la próxima revisión («Revisar de nuevo») y las preguntas siguientes.
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (m in io.trazo.ai.ChatMode.entries) {
-                    FilterChip(
-                        selected = vm.chatMode == m, onClick = { vm.chooseChatMode(m) },
-                        label = { Text(m.label) }, enabled = !busy,
-                    )
+                    ChoiceChip(m.label, vm.chatMode == m, onClick = { vm.chooseChatMode(m) }, enabled = !busy)
                 }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
@@ -190,7 +212,7 @@ private fun AiChatContent(vm: EditorViewModel, onFontSp: (Float) -> Unit, modifi
                 Modifier.weight(1f).fillMaxWidth(), state = list,
                 contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (messages.isEmpty() && streaming == null) {
+                if (messages.isEmpty() && !replying) {
                     item {
                         Text(
                             "Tocá «Revisar de nuevo» para empezar. ${vm.chatMode.hint}",
@@ -198,20 +220,13 @@ private fun AiChatContent(vm: EditorViewModel, onFontSp: (Float) -> Unit, modifi
                         )
                     }
                 }
-                items(messages) { m -> ChatMessage(vm, m, onShow = { vm.showChatLine(m) }) }
-                if (streaming != null) {
-                    item {
-                        if (streaming.isBlank()) {
-                            Text("Revisando tu resolución…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            ChatRichText(streaming)
-                        }
-                    }
-                }
+                // La charla solo crece por el final: la posición alcanza para distinguir dos mensajes del mismo instante.
+                itemsIndexed(messages, key = { i, m -> "$i:${m.at}" }) { _, m -> ChatMessage(vm, m) }
+                if (replying) item(key = "respuesta") { StreamingReply(vm) }
             }
             val attachment = vm.chatAttachment
             val canAsk = !busy && (messages.any { !it.error } || attachment != null)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (q in AiTutor.QUICK) {
                     SuggestionChip(onClick = { vm.sendChat(q) }, label = { Text(q) }, enabled = canAsk)
                 }
@@ -245,11 +260,35 @@ private fun AiChatContent(vm: EditorViewModel, onFontSp: (Float) -> Unit, modifi
                 ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar") }
             }
         }
+        }
+    }
+}
+
+/** Sube el contenido solo lo que el teclado tapa del panel (puede haber barras debajo). */
+@Composable
+private fun Modifier.keyboardPadding(): Modifier {
+    val ime = WindowInsets.ime
+    var below by remember { mutableIntStateOf(0) }
+    return onGloballyPositioned { below = (it.findRootCoordinates().size.height - it.boundsInRoot().bottom).toInt() }
+        .layout { measurable, constraints ->
+            val hidden = (ime.getBottom(this) - below).coerceIn(0, constraints.maxHeight)
+            val p = measurable.measure(constraints.offset(vertical = -hidden))
+            layout(p.width, constraints.maxHeight) { p.place(0, 0) }
+        }
+}
+
+@Composable
+private fun StreamingReply(vm: EditorViewModel) {
+    val streaming = vm.chatStreaming ?: return
+    if (streaming.isBlank()) {
+        Text("Revisando tu resolución…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        ChatRichText(streaming)
     }
 }
 
 @Composable
-private fun ChatMessage(vm: EditorViewModel, m: AiChatMessage, onShow: () -> Unit) {
+private fun ChatMessage(vm: EditorViewModel, m: AiChatMessage) {
     val chatSp = LocalChatSp.current
     when {
         m.role == TutorRole.STUDENT -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -274,7 +313,7 @@ private fun ChatMessage(vm: EditorViewModel, m: AiChatMessage, onShow: () -> Uni
                 ChatRichText(m.text)
                 TextButton(onClick = { vm.writeTutorAnswer(m.text) }) { Text("Escribir en la hoja") }
             }
-            m.correct?.let { ok -> VerdictCard(ok, m.line, m.verdict.orEmpty(), onShow.takeIf { m.strokeIds.isNotEmpty() }) }
+            m.correct?.let { ok -> VerdictCard(ok, m.line, m.verdict.orEmpty(), if (m.strokeIds.isNotEmpty()) ({ vm.showChatLine(m) }) else null) }
         }
     }
 }
@@ -363,17 +402,17 @@ private fun InlineParagraph(parts: List<TexPart>, color: Color) {
         parts.filterIsInstance<TexPart.Formula>().filter { it.source.isNotBlank() }
             .associate { it.source to latexDrawable(it.source, fontPx * 1.05f, argb) }
     }
-    val inline = drawables.entries.filter { it.value != null }.mapIndexed { i, (source, d) ->
+    val inline = remember(drawables, density) { drawables.entries.filter { it.value != null }.mapIndexed { i, (source, d) ->
         val w = with(density) { (d!!.intrinsicWidth + fontPx * 0.2f).toSp() }
         val h = with(density) { (d!!.intrinsicHeight + fontPx * 0.25f).coerceAtLeast(fontPx).toSp() }
         "f$i" to (source to InlineTextContent(Placeholder(w, h, PlaceholderVerticalAlign.TextCenter)) { DrawLatex(d!!, centered = true) })
-    }.toMap()
-    val ids = inline.entries.associate { (id, v) -> v.first to id }
-    val annotated = buildAnnotatedString {
-        for (p in parts) when (p) {
+    }.toMap() }
+    val annotated = remember(parts, inline) {
+        val ids = inline.entries.associate { (id, v) -> v.first to id }
+        buildAnnotatedString { for (p in parts) when (p) {
             is TexPart.Prose -> append(markdown(p.text))
             is TexPart.Formula -> ids[p.source]?.let { appendInlineContent(it, p.source.ifBlank { " " }) } ?: append(p.source)
-        }
+        } }
     }
     // Con altura de renglón fija, una fórmula alta (∫, fracción) se dibuja encima de los renglones vecinos;
     // sin ella, cada renglón crece hasta lo que mide su fórmula.

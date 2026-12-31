@@ -157,6 +157,7 @@ tasks.withType<Test>().configureEach {
 
     System.getProperty("trazo.userPatterns")?.let { systemProperty("trazo.userPatterns", it) }
     System.getProperty("trazo.userNotes")?.let { systemProperty("trazo.userNotes", it) }
+    // Las pruebas de capturas guardan PNG en build/capturas/ solo si se pide con -Dtrazo.capturas=true.
     System.getProperty("trazo.capturas")?.let { systemProperty("trazo.capturas", it) }
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     listOf("http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort", "javax.net.ssl.trustStore").forEach { name ->

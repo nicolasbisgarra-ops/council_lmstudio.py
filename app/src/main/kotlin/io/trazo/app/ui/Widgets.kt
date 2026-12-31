@@ -1,6 +1,28 @@
 package io.trazo.app.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.style.TextOverflow
+import io.trazo.app.data.UiStyle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -311,26 +333,84 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Opción tipo píldora: elegida = fondo de acento oscuro con borde de acento. */
+/** Forma de botones y chips en el estilo activo. */
+val controlShape: Shape
+    @Composable get() = when (LocalUiStyle.current) {
+        UiStyle.CLASSIC, UiStyle.PAPEL -> RoundedCornerShape(10.dp)
+        UiStyle.GRAFITO -> RoundedCornerShape(8.dp)
+        UiStyle.PASTEL -> CircleShape
+        UiStyle.SUIZO -> RectangleShape
+        UiStyle.FLOTANTE -> RoundedCornerShape(14.dp)
+    }
+
+enum class ButtonKind { FILLED, OUTLINED, TEXT }
+
+/** Botón de las pantallas, con la forma del estilo. */
+@Composable
+fun StyledButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: ButtonKind = ButtonKind.FILLED,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    when (kind) {
+        ButtonKind.FILLED -> Button(onClick, modifier, enabled, controlShape, content = content)
+        ButtonKind.OUTLINED -> OutlinedButton(onClick, modifier, enabled, controlShape, content = content)
+        ButtonKind.TEXT -> TextButton(onClick, modifier, enabled, controlShape, content = content)
+    }
+}
+
+/**
+ * Encabezado con volver de las pantallas secundarias.
+ * @param backText si se indica, el volver es ese texto en lugar de la flecha «Volver».
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BackBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backText: String? = null,
+    insets: WindowInsets = TopAppBarDefaults.windowInsets,
+) {
+    TopAppBar(
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        modifier = modifier,
+        navigationIcon = {
+            if (backText != null) StyledButton(onBack, kind = ButtonKind.TEXT) { Text(backText) }
+            else IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") }
+        },
+        windowInsets = insets,
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    )
+}
+
+/** Ancho cómodo de lectura en tablet; va dentro de un Box centrado arriba. */
+fun Modifier.readingWidth(): Modifier = widthIn(max = 720.dp).fillMaxWidth()
+
+/** Opción tipo píldora: elegida = fondo de acento con borde de acento. */
 @Composable
 fun ChoiceChip(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
+        enabled = enabled,
+        shape = controlShape,
         color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHighest,
         contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
         border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, scheme.primary) else null,
         modifier = modifier.semantics { this.selected = selected },
     ) {
         Row(
-            Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 6.dp).alpha(if (enabled) 1f else 0.4f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -344,7 +424,8 @@ fun ChoiceChip(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Sin separación vertical: el blanco táctil de 48 dp ya deja 8 dp entre renglones de chips.
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { o -> ChoiceChip(label(o), o == selected, onClick = { onSelect(o) }) }
     }
 }
@@ -593,4 +674,16 @@ fun parseHex(text: String): Int? {
 fun Dimmed(enabled: Boolean, content: @Composable () -> Unit) {
     val c = LocalContentColor.current
     CompositionLocalProvider(LocalContentColor provides if (enabled) c else c.copy(alpha = abs(0.38f))) { content() }
+}
+
+/** Columna de las pantallas de estudio: desplazable, con margen parejo, ancho de lectura y sin quedar bajo el teclado. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReadingColumn(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+    Box(
+        Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(Modifier.readingWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    }
 }
