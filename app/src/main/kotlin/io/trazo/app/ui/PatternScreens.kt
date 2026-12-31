@@ -560,8 +560,8 @@ private fun InkPad(
                 InkCanvasView(ctx).apply {
                     mode = InkCanvasView.Mode.PAD
                     padZoomable = true
-                    pageWidth = PAD_SIZE
-                    pageHeight = PAD_SIZE
+                    pageWidth = Pad.SIZE
+                    pageHeight = Pad.SIZE
                     this.paper = Paper.GRID
                     controller = pad.controller
                 }.also { view = it }
@@ -583,5 +583,3 @@ private fun InkPad(
         }
     }
 }
-
-private const val PAD_SIZE = 400f

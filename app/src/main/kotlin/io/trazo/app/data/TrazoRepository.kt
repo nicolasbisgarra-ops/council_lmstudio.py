@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class NotebookSummary(
     val id: String,
@@ -57,6 +58,8 @@ data class NotebookSummary(
     val folderId: String? = null,
     /** Archivo de la portada elegida; null muestra la primera hoja. */
     val coverFile: File? = null,
+    /** Cambia cuando cambia el archivo del cuaderno: forma parte de la clave de la miniatura guardada. */
+    val stamp: String = "",
 ) {
     /** Decodifica la primera hoja si todavía no se hizo: no llamar desde el hilo principal. */
     val firstPage: Page get() = thumbnail.page
@@ -66,10 +69,15 @@ data class NotebookSummary(
  * La primera hoja de un cuaderno, decodificada una sola vez y recién cuando hace falta. Antes la lista
  * decodificaba las primeras hojas de todos los cuadernos antes de mostrarse: ~3 s en cada arranque en frío.
  */
-class Thumbnail(private val json: String) {
+class Thumbnail(private val read: () -> String) {
+    constructor(json: String) : this({ json })
+
+    /** El texto de la primera hoja sin dejar nada en memoria; null si no se puede leer. */
+    fun readJson(): String? = runCatching(read).onFailure { android.util.Log.w("Trazo", "Miniatura ilegible", it) }.getOrNull()
+
     /** La hoja, o una vacía si no se puede leer (la miniatura queda en blanco en vez de cerrar la app). */
     val page: Page by lazy {
-        runCatching { TrazoFormat.decodePage(json) }
+        runCatching { TrazoFormat.decodePage(read()) }
             .onFailure { android.util.Log.w("Trazo", "Miniatura ilegible", it) }
             .getOrElse { Page(id = "") }
     }
@@ -79,6 +87,9 @@ class Thumbnail(private val json: String) {
     /** La tinta si ya se decodificó; null si todavía hay que decodificarla (fuera del hilo principal). */
     val inkIfDecoded: List<io.trazo.core.InkStroke>? get() = decodedInk
 }
+
+/** Todo lo que muestra el inicio, leído de una vez. */
+data class HomeData(val notebooks: List<NotebookSummary>, val folders: FolderCatalog, val order: List<String>)
 
 /**
  * Persistencia local, offline. Cada cuaderno es un JSON versionado escrito de forma atómica
@@ -110,6 +121,9 @@ class TrazoRepository(root: File) {
 
     private class PendingSave(val notebook: LazyNotebook, val onResult: (Boolean) -> Unit)
 
+    /** La biblioteca de patrones cambió en memoria y falta escribirla (va por la misma cola). */
+    private val patternsDirty = java.util.concurrent.atomic.AtomicBoolean()
+
     /** Un solo hilo de escritura: los guardados salen en orden y nunca dos a la vez. Se apaga si no hay trabajo. */
     private val saveWriter = java.util.concurrent.ThreadPoolExecutor(
         1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
@@ -136,7 +150,22 @@ class TrazoRepository(root: File) {
         block()
     }
 
+    /** Escribe lo que quede pendiente (también lo que falló antes), sin frenar a quien llama. */
+    fun flushPendingAsync(): java.util.concurrent.Future<*> = saveWriter.submit(Runnable { locked { } })
+
+    private fun savePatternsAsync() {
+        patternsDirty.set(true)
+        flushPendingAsync()
+    }
+
     private fun flushPendingSavesLocked() {
+        // Se escribe siempre el último estado, así que el orden de las ediciones se respeta solo.
+        if (patternsDirty.compareAndSet(true, false)) {
+            runCatching { writePatternsFile(_patterns.value) }.onFailure {
+                patternsDirty.set(true)
+                runCatching { android.util.Log.e("Trazo", "No se pudieron guardar los patrones", it) }
+            }
+        }
         if (pendingSaves.isEmpty()) return
         for (id in pendingSaves.keys.toList()) {
             val pending = pendingSaves.remove(id) ?: continue
@@ -170,30 +199,28 @@ class TrazoRepository(root: File) {
         var list = PatternUpgrades.upgrade(decoded)
         if (installed < PresetPatterns.VERSION) list = PresetPatterns.install(list, installed)
         runCatching {
-            if (fresh || list != decoded) writePatterns(list)
+            if (fresh || list != decoded) writePatternsFile(list)
             if (installed < PresetPatterns.VERSION) presetsFile.writeText(PresetPatterns.VERSION.toString())
         }
         list
     }
 
-    private fun writePatterns(list: List<InkPattern>) = locked {
-        write(patternsFile, TrazoFormat.encodePatterns(list))
+    private fun writePatternsFile(list: List<InkPattern>) = write(patternsFile, TrazoFormat.encodePatterns(list))
+
+    /** Cambia la biblioteca sin pisar lo que haya cambiado otro hilo; el archivo se escribe en segundo plano. */
+    private fun editPatterns(change: (List<InkPattern>) -> List<InkPattern>) {
+        _patterns.update(change)
+        savePatternsAsync()
     }
 
     fun upsertPattern(p: InkPattern) {
-        val list = _patterns.value.toMutableList()
-        val i = list.indexOfFirst { it.id == p.id }
         val stamped = p.copy(updatedAt = System.currentTimeMillis())
-        if (i >= 0) list[i] = stamped else list += stamped
-        _patterns.value = list
-        writePatterns(list)
+        editPatterns { list ->
+            if (list.none { it.id == p.id }) list + stamped else list.map { if (it.id == p.id) stamped else it }
+        }
     }
 
-    fun deletePattern(id: String) {
-        val list = _patterns.value.filterNot { it.id == id }
-        _patterns.value = list
-        writePatterns(list)
-    }
+    fun deletePattern(id: String) = editPatterns { list -> list.filterNot { it.id == id } }
 
     fun setPatternEnabled(id: String, enabled: Boolean) {
         _patterns.value.firstOrNull { it.id == id }?.let { upsertPattern(it.copy(enabled = enabled)) }
@@ -204,14 +231,12 @@ class TrazoRepository(root: File) {
         setPatternsEnabled(_patterns.value.filter { PatternCategory.of(it) == category }.map { it.id }, enabled)
 
     /** Activa o desactiva varios patrones con una sola escritura (una sección o un resultado de búsqueda). */
-    fun setPatternsEnabled(ids: Collection<String>, enabled: Boolean) = locked {
+    fun setPatternsEnabled(ids: Collection<String>, enabled: Boolean) {
         val now = System.currentTimeMillis()
         val wanted = ids.toSet()
-        val list = _patterns.value.map {
-            if (it.id in wanted && it.enabled != enabled) it.copy(enabled = enabled, updatedAt = now) else it
+        editPatterns { list ->
+            list.map { if (it.id in wanted && it.enabled != enabled) it.copy(enabled = enabled, updatedAt = now) else it }
         }
-        _patterns.value = list
-        writePatterns(list)
     }
 
     /** Biblioteca completa como JSON versionado, para llevar los patrones a otro dispositivo. */
@@ -225,18 +250,23 @@ class TrazoRepository(root: File) {
 
     private fun mergePatterns(incoming: List<InkPattern>): Int = locked {
         val before = _patterns.value
-        val merged = PatternLibrary.merge(before, PatternUpgrades.upgrade(incoming))
-        _patterns.value = merged
-        writePatterns(merged)
-        merged.size - before.size
+        val added = PatternLibrary.merge(before, PatternUpgrades.upgrade(incoming)).drop(before.size)
+        addImported(added)
+        added.size
+    }
+
+    /** Para pruebas: corre entre que la importación lee la biblioteca y publica lo que agrega. */
+    internal var beforeImportPublish: () -> Unit = {}
+
+    /** Agrega solo los patrones nuevos: lo editado o borrado mientras tanto queda como lo dejó el usuario. */
+    private fun addImported(added: List<InkPattern>) {
+        beforeImportPublish()
+        if (added.isEmpty()) return
+        editPatterns { list -> list + added.filter { a -> list.none { it.id == a.id } } }
     }
 
     /** Restaura integral, raíz y fracción y vuelve a agregar los signos que falten, sin tocar los del usuario. */
-    fun restoreDefaultPatterns() = locked {
-        val list = PresetPatterns.restore(_patterns.value)
-        _patterns.value = list
-        writePatterns(list)
-    }
+    fun restoreDefaultPatterns() = editPatterns { PresetPatterns.restore(it) }
 
     // ------------------------------------------------------------------ cuadernos
 
@@ -272,17 +302,37 @@ class TrazoRepository(root: File) {
                     // Un archivo recién escrito puede cambiar dentro del mismo tic del reloj: no se guarda.
                     if (now - mod > 3_000L && it.pageCount > 0) { idx[f.name] = it; dirty = true }
                 }
+                if (entry.pageCount == 0) error("sin hojas")
                 val thumb = thumbnails[f.name]?.takeIf { it.first == entry }?.second
-                    ?: Thumbnail(entry.firstPage.ifEmpty { error("sin hojas") }).also { thumbnails[f.name] = entry to it }
+                    ?: Thumbnail { firstPageJson(f) }.also { thumbnails[f.name] = entry to it }
                 val (kind, image) = Covers.normalized(entry.coverKind, entry.coverImage)
                 val cover = image?.let { name -> File(coversDir, name) }?.takeIf { c -> kind == CoverKind.IMAGE && c.isFile }
-                NotebookSummary(entry.id, entry.name, entry.pageCount, entry.updatedAt, thumb, entry.paper, entry.folderId, cover)
+                NotebookSummary(
+                    entry.id, entry.name, entry.pageCount, entry.updatedAt, thumb, entry.paper, entry.folderId, cover,
+                    "${len}_${mod}_${entry.updatedAt}",
+                )
             }.onFailure { android.util.Log.w("Trazo", "Cuaderno ilegible: ${f.name}", it) }.getOrNull()
         }
         if (idx.keys.retainAll(seen)) dirty = true
         thumbnails.keys.retainAll(seen)
         if (dirty) runCatching { write(indexFile, NotebookIndex.encode(idx.values)) }
         out.sortedByDescending { it.updatedAt }
+    }
+
+    /**
+     * La primera hoja de [f] sin leer las demás. No toma el candado (no frena un guardado): el archivo se
+     * reemplaza entero de una vez, y se lee sin AtomicFile, que al abrir puede tocar un guardado en curso.
+     */
+    private fun firstPageJson(f: File): String =
+        runCatching { f.inputStream().buffered(64 * 1024).use { TrazoFormat.readFirstPage(it) } }.getOrNull()
+            ?: locked { readLazyFile(AtomicFile(f)).slots[0].json() }
+
+    private val _home = MutableStateFlow<HomeData?>(null)
+    /** Lo último leído para el inicio; null hasta la primera lectura. */
+    val home: StateFlow<HomeData?> = _home.asStateFlow()
+
+    fun loadHome(): HomeData = locked {
+        HomeData(listNotebooks(), folders(), manualOrder()).also { _home.value = it }
     }
 
     // ------------------------------------------------------------------ carpetas y orden manual
@@ -327,7 +377,10 @@ class TrazoRepository(root: File) {
     fun saveManualOrder(ids: List<String>) = saveManualOrder(ids, beginManualOrderSave())
 
     fun saveManualOrder(ids: List<String>, revision: Long) = locked {
-        if (revision == manualOrderRevision.get()) write(orderFile, NotebookOrder.encode(ids))
+        if (revision == manualOrderRevision.get()) {
+            write(orderFile, NotebookOrder.encode(ids))
+            _home.update { it?.copy(order = ids) }
+        }
     }
 
     // ------------------------------------------------------------------ portadas
@@ -583,7 +636,7 @@ class TrazoRepository(root: File) {
             n = n.copy(updatedAt = System.currentTimeMillis())
             val oldPatterns = _patterns.value
             val merge = PatternLibrary.mergeWithRemapping(oldPatterns, PatternUpgrades.upgrade(archive.patterns))
-            val nextPatterns = merge.patterns
+            val added = merge.patterns.drop(oldPatterns.size)
             n = n.remapPatternIds(merge.idRemap)
             var createdCover: File? = null
             val createdImages = ArrayList<File>()
@@ -607,14 +660,14 @@ class TrazoRepository(root: File) {
                     }
                     n.copy(coverKind = CoverKind.IMAGE, coverImage = name)
                 }
-                if (nextPatterns != oldPatterns) {
-                    writePatterns(nextPatterns)
+                if (added.isNotEmpty()) {
+                    writePatternsFile(oldPatterns + added)
                     patternsWritten = true
                 }
                 saveNotebook(n)
-                _patterns.value = nextPatterns
+                addImported(added)
             } catch (error: Exception) {
-                if (patternsWritten) runCatching { writePatterns(oldPatterns) }
+                if (patternsWritten) runCatching { writePatternsFile(_patterns.value) }
                     .onFailure { error.addSuppressed(it) }
                 createdCover?.delete()
                 createdImages.forEach { it.delete() }
@@ -683,7 +736,11 @@ class TrazoRepository(root: File) {
      * ([expect]). El cuaderno conserva la última hoja abierta en este dispositivo.
      */
     fun syncReplace(key: SyncKey, expect: String, text: String?): Boolean = locked {
-        if (key is SyncKey.NotebookKey && key.id in openNotebooks) return false
+        if (key is SyncKey.NotebookKey && key.id in openNotebookIds()) return false
+        // La biblioteca se edita sin este candado: se anota antes de escribir lo pendiente para notar un cambio.
+        val patternsBefore = _patterns.value
+        flushPendingSavesLocked()
+        if (key == SyncKey.Patterns && patternsDirty.get()) return false
         // Del archivo actual solo hacen falta su huella y la última hoja: no se lo retiene entero.
         val keep = syncRead(key).let { current ->
             if (SyncHash.fingerprint(current) != expect) return false
@@ -696,8 +753,8 @@ class TrazoRepository(root: File) {
             }
             SyncKey.Patterns -> {
                 val list = TrazoFormat.decodePatterns(text ?: return false)
-                write(f, text)
-                _patterns.value = list
+                if (!_patterns.compareAndSet(patternsBefore, list)) return false
+                runCatching { write(f, text) }.onFailure { patternsDirty.set(true) }.getOrThrow()
             }
             SyncKey.Folders -> write(f, text ?: return false)
             SyncKey.Order -> {
@@ -731,6 +788,9 @@ class TrazoRepository(root: File) {
 
     /** Un cuaderno directo al archivo, sin armar su texto ni sus bytes enteros en memoria. */
     private fun writeNotebook(file: AtomicFile, n: LazyNotebook) {
+        // Puede cambiar dentro del mismo tic del reloj y con el mismo tamaño: no vale lo que había en memoria.
+        thumbnails.remove(file.baseFile.name)
+        index?.remove(file.baseFile.name)
         val out = file.startWrite()
         try {
             val w = java.io.BufferedWriter(java.io.OutputStreamWriter(out, Charsets.UTF_8), 64 * 1024)

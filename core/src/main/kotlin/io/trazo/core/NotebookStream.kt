@@ -17,7 +17,8 @@ internal object NotebookStream {
 
     private const val MAX_DEPTH = 256
 
-    fun split(input: InputStream): Parts? {
+    /** @param firstOnly corta al completar la primera página (el esqueleto queda incompleto). */
+    fun split(input: InputStream, firstOnly: Boolean = false): Parts? {
         val skeleton = ByteArrayOutputStream(8 * 1024)
         var page: ByteArrayOutputStream? = null
         val pages = ArrayList<String>()
@@ -88,6 +89,7 @@ internal object NotebookStream {
                         if (p != null && depth == pagesDepth) {
                             pages += p.toString(Charsets.UTF_8)
                             page = null
+                            if (firstOnly) return Parts("", pages)
                         }
                     }
                 }

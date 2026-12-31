@@ -44,36 +44,39 @@ fun InkPreview(strokes: List<InkStroke>, modifier: Modifier = Modifier, frame: B
 /** Miniatura de una página: el papel (renglones, cuadrícula o puntos) y su tinta, sin márgenes. */
 @Composable
 fun PageThumbnail(strokes: List<InkStroke>, paper: Paper, colors: PaperColors, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val s = min(size.width / Notebook.PAGE_WIDTH, size.height / Notebook.PAGE_HEIGHT)
-        drawRect(Color(colors.sheet))
-        val line = Color(colors.line)
-        val w = max(1f, 1.2f * s)
-        val step = 64f
-        when (paper) {
-            Paper.PLAIN -> Unit
-            Paper.LINES -> {
-                var y = 120f
-                while (y < Notebook.PAGE_HEIGHT) { drawLine(line, Offset(0f, y * s), Offset(size.width, y * s), w); y += step }
-                drawLine(Color(colors.margin), Offset(60f * s, 0f), Offset(60f * s, size.height), w)
-            }
-            Paper.GRID -> {
-                val g = step / 2
-                var x = g; while (x < Notebook.PAGE_WIDTH) { drawLine(line, Offset(x * s, 0f), Offset(x * s, size.height), w); x += g }
-                var y = g; while (y < Notebook.PAGE_HEIGHT) { drawLine(line, Offset(0f, y * s), Offset(size.width, y * s), w); y += g }
-            }
-            Paper.DOTS -> {
-                val g = step / 2
-                var y = g
-                while (y < Notebook.PAGE_HEIGHT) {
-                    var x = g
-                    while (x < Notebook.PAGE_WIDTH) { drawCircle(line, max(0.8f, 1.6f * s), Offset(x * s, y * s)); x += g }
-                    y += g
-                }
+    Canvas(modifier) { drawPageThumbnail(strokes, paper, colors) }
+}
+
+/** El dibujo de [PageThumbnail]; también lo usan las tapas guardadas ([HomeCovers]). */
+fun DrawScope.drawPageThumbnail(strokes: List<InkStroke>, paper: Paper, colors: PaperColors) {
+    val s = min(size.width / Notebook.PAGE_WIDTH, size.height / Notebook.PAGE_HEIGHT)
+    drawRect(Color(colors.sheet))
+    val line = Color(colors.line)
+    val w = max(1f, 1.2f * s)
+    val step = 64f
+    when (paper) {
+        Paper.PLAIN -> Unit
+        Paper.LINES -> {
+            var y = 120f
+            while (y < Notebook.PAGE_HEIGHT) { drawLine(line, Offset(0f, y * s), Offset(size.width, y * s), w); y += step }
+            drawLine(Color(colors.margin), Offset(60f * s, 0f), Offset(60f * s, size.height), w)
+        }
+        Paper.GRID -> {
+            val g = step / 2
+            var x = g; while (x < Notebook.PAGE_WIDTH) { drawLine(line, Offset(x * s, 0f), Offset(x * s, size.height), w); x += g }
+            var y = g; while (y < Notebook.PAGE_HEIGHT) { drawLine(line, Offset(0f, y * s), Offset(size.width, y * s), w); y += g }
+        }
+        Paper.DOTS -> {
+            val g = step / 2
+            var y = g
+            while (y < Notebook.PAGE_HEIGHT) {
+                var x = g
+                while (x < Notebook.PAGE_WIDTH) { drawCircle(line, max(0.8f, 1.6f * s), Offset(x * s, y * s)); x += g }
+                y += g
             }
         }
-        drawInk(strokes, s, 0f, 0f, colors.dark, null)
     }
+    drawInk(strokes, s, 0f, 0f, colors.dark, null)
 }
 
 /** Pinta [strokes] escalados por [s] y desplazados (ox, oy); el resaltador va debajo de la tinta. */

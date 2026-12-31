@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import io.trazo.app.trazo
+import io.trazo.core.Affine
 import io.trazo.core.AutoAlign
 import io.trazo.core.GestureExamples
 import io.trazo.core.History
@@ -24,21 +25,52 @@ import io.trazo.core.PatternUpgrades
 import io.trazo.core.ShapeKind
 import io.trazo.core.Stretch
 import io.trazo.core.Tool
+import io.trazo.core.bounds
+import io.trazo.core.transformed
+import java.util.IdentityHashMap
 
-/** Lienzo pequeño editable (gesto, salida o prueba). */
-class Pad(strokes: List<InkStroke> = emptyList(), patterns: () -> List<InkPattern> = { emptyList() }, recognize: Boolean = false) {
-    val controller = InkController(PageState(strokes), History(), patterns).apply {
+/**
+ * Lienzo pequeño editable (gesto, salida o prueba). La tinta guardada de un patrón empieza en la esquina y en
+ * cualquier tamaño: acá se muestra en el medio y a escala del lienzo, y [ink] la devuelve como estaba.
+ */
+class Pad(ink: List<InkStroke> = emptyList(), patterns: () -> List<InkPattern> = { emptyList() }, recognize: Boolean = false) {
+    private val move: Affine = if (ink.isEmpty()) Affine.IDENTITY else ink.bounds().let { b ->
+        val side = maxOf(b.width, b.height)
+        val s = if (side < 1f) 1f else (SIZE * FILL / side).coerceAtMost(MAX_ZOOM)
+        Affine(a = s, d = s, tx = SIZE / 2 - s * (b.left + b.right) / 2, ty = SIZE / 2 - s * (b.top + b.bottom) / 2)
+    }
+    /** El trazo original de cada uno que no se tocó: abrir y guardar un patrón no le cambia ni un decimal. */
+    private val original = IdentityHashMap<InkStroke, InkStroke>()
+
+    val controller = InkController(PageState(ink.map { s -> s.transformed(move).also { original[it] = s } }), History(), patterns).apply {
         recognitionEnabled = recognize
         // Un gesto puede ser un garabato: en el editor nunca se tacha para borrar.
         scratchToErase = false
-        width = 3f
+        // Lo que se agrega queda, al guardar, con el mismo grosor que lo demás.
+        width = 3f * move.a
     }
+    /** Los trazos donde se ven en el lienzo. */
     val strokes: List<InkStroke> get() = controller.page.strokes
+
+    /** Los trazos para guardar en el patrón. */
+    fun ink(): List<InkStroke> {
+        val s = 1f / move.a
+        val back = Affine(a = s, d = s, tx = -move.tx * s, ty = -move.ty * s)
+        return strokes.map { original[it] ?: it.transformed(back) }
+    }
 
     fun clear() {
         val all = strokes.toList()
         if (all.isNotEmpty()) controller.history.perform(controller.page, io.trazo.core.StrokeEdit(all, emptyList(), io.trazo.core.StrokeEdit.Kind.CLEAR))
         controller.attach(controller.page, controller.history)
+    }
+
+    companion object {
+        /** Lado del lienzo, en unidades de la hoja. */
+        const val SIZE = 400f
+        /** Parte del lienzo que ocupa el lado mayor de lo que se abre. */
+        private const val FILL = 0.6f
+        private const val MAX_ZOOM = 4f
     }
 }
 
@@ -132,8 +164,8 @@ class PatternEditorViewModel(
 
     /** Patrón con el estado actual o null si falta dibujar el gesto o la salida. */
     fun draft(): InkPattern? {
-        val examples = gestureExamples.map { it.strokes.toList() }.filter { it.isNotEmpty() }
-        val out = output.strokes.toList()
+        val examples = gestureExamples.map { it.ink() }.filter { it.isNotEmpty() }
+        val out = output.ink()
         if (examples.isEmpty() || out.isEmpty()) return null
         val base = InkPattern(
             id = original?.id ?: "draft",
@@ -168,7 +200,7 @@ class PatternEditorViewModel(
     /** La barra elástica está activada pero la salida no tiene una barra a la derecha. */
     fun elasticMissing(): Boolean {
         revision
-        return elastic && output.strokes.isNotEmpty() && stretchFor(output.strokes.toList()) == null
+        return elastic && output.strokes.isNotEmpty() && stretchFor(output.ink()) == null
     }
 
     fun canSave(): Boolean { revision; return draft() != null }

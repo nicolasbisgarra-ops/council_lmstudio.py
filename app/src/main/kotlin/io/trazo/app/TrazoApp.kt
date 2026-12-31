@@ -14,6 +14,8 @@ class TrazoApp : Application() {
     val crashReports: CrashReportStore by lazy { CrashReportStore(filesDir) }
     val repository: TrazoRepository by lazy { TrazoRepository(filesDir) }
     val settings: SettingsStore by lazy { SettingsStore(this) }
+    /** Miniaturas de las tapas del inicio, en la caché. */
+    val homeCovers by lazy { io.trazo.app.ui.HomeCovers(java.io.File(cacheDir, "tapas")) }
     /** Registro local de rendimiento (cuadros, memoria, temperatura, batería); ver [io.trazo.app.data.DeviceStateRecorder]. */
     val deviceLog: io.trazo.app.data.DeviceStateRecorder by lazy { io.trazo.app.data.DeviceStateRecorder(this, filesDir) }
     val ai: AiStore by lazy { AiStore(this) }
@@ -36,9 +38,9 @@ class TrazoApp : Application() {
         io.trazo.app.perf.PerfTuning.init(this)
         val images = java.io.File(filesDir, "images")
         io.trazo.app.image.ImagePainter.dir = images
-        // El repositorio (con la biblioteca de patrones) se arma ya, fuera del hilo principal: la pantalla de
-        // inicio lo necesita apenas se dibuja.
-        background.execute { repository }
+        // El repositorio (con la biblioteca de patrones) y la lista del inicio se leen ya, fuera del hilo
+        // principal, para que estén cuando se dibuje el primer cuadro.
+        background.execute { runCatching { repository.loadHome() } }
         // Limpieza de imágenes que ya no usa ningún cuaderno: lee todos los cuadernos, así que va una vez por
         // día y un rato después de abrir, para no competir con la lista de cuadernos.
         if (images.list().isNullOrEmpty()) return
@@ -65,6 +67,8 @@ class TrazoApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // La app dejó de verse: se escribe lo que haya quedado pendiente.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) background.execute { repository.flushPendingAsync() }
         if (settings.settings.value.deviceLog) deviceLog.event("trim:$level")
     }
 

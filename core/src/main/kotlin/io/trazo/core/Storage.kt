@@ -314,6 +314,9 @@ object TrazoFormat {
         )
     }
 
+    /** El texto de la primera hoja sin leer el resto del archivo; null si no tiene la forma esperada. */
+    fun readFirstPage(input: InputStream): String? = NotebookStream.split(input, firstOnly = true)?.pages?.firstOrNull()
+
     /** Todas las hojas decodificadas, en paralelo en todos los núcleos (cada hoja es independiente). */
     fun materialize(n: LazyNotebook): Notebook {
         val pages = parallelMap(n.slots) { it.page() }

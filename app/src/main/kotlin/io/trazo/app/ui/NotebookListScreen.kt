@@ -89,6 +89,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.trazo.app.data.HomeData
 import io.trazo.app.data.NotebookSummary
 import io.trazo.app.ink.PaperColors
 import io.trazo.app.trazo
@@ -104,6 +105,8 @@ import java.io.File
 import io.trazo.core.moveItem
 import io.trazo.core.positionLabel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,13 +127,15 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
     val context = LocalContext.current
     val repo = context.trazo.repository
     val settings by context.trazo.settings.settings.collectAsState()
-    var items by remember { mutableStateOf(emptyList<NotebookSummary>()) }
-    var loaded by remember { mutableStateOf(false) }
+    // La lista precargada al arrancar ya está en el primer cuadro.
+    val preloaded = remember { repo.home.value }
+    var items by remember { mutableStateOf(preloaded?.notebooks.orEmpty()) }
+    var loaded by remember { mutableStateOf(preloaded != null) }
     var creating by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<NotebookSummary?>(null) }
     var deleting by remember { mutableStateOf<NotebookSummary?>(null) }
-    var folders by remember { mutableStateOf(FolderCatalog()) }
-    var order by remember { mutableStateOf(emptyList<String>()) }
+    var folders by remember { mutableStateOf(preloaded?.folders ?: FolderCatalog()) }
+    var order by remember { mutableStateOf(preloaded?.order.orEmpty()) }
     var pendingOrderRevision by remember { mutableStateOf<Long?>(null) }
     var filter by rememberSaveable { mutableStateOf(FILTER_ALL) }
     var addingFolder by remember { mutableStateOf(false) }
@@ -150,25 +155,31 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val colors = paperColors(settings.paperTone)
+    fun show(home: HomeData) {
+        // Desde que arrancó el proceso hasta tener la lista, una vez por arranque.
+        if (!startupLogged) {
+            startupLogged = true
+            val since = android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()
+            io.trazo.app.data.ActionTrace.act("startup:list", since.toFloat())
+        }
+        items = home.notebooks
+        folders = home.folders
+        if (pendingOrderRevision == null) order = home.order
+        // La carpeta elegida pudo haberse borrado.
+        if (filter != FILTER_ALL && filter != FILTER_NONE && home.folders[filter] == null) filter = FILTER_ALL
+        loaded = true
+    }
     fun refresh() {
         scope.launch {
             val asked = android.os.SystemClock.uptimeMillis()
-            val (list, cat, ord) = withContext(Dispatchers.IO) { Triple(repo.listNotebooks(), repo.folders(), repo.manualOrder()) }
-            val now = android.os.SystemClock.uptimeMillis()
-            io.trazo.app.data.ActionTrace.act("list:load", (now - asked).toFloat())
-            // Desde que arrancó el proceso hasta tener la lista, una vez por arranque.
-            if (!startupLogged) {
-                startupLogged = true
-                io.trazo.app.data.ActionTrace.act("startup:list", (now - android.os.Process.getStartUptimeMillis()).toFloat())
-            }
-            items = list
-            folders = cat
-            if (pendingOrderRevision == null) order = ord
-            // La carpeta elegida pudo haberse borrado.
-            if (filter != FILTER_ALL && filter != FILTER_NONE && cat[filter] == null) filter = FILTER_ALL
-            loaded = true
+            val home = withContext(Dispatchers.IO) { repo.loadHome() }
+            io.trazo.app.data.ActionTrace.act("list:load", (android.os.SystemClock.uptimeMillis() - asked).toFloat())
+            show(home)
+            withContext(Dispatchers.IO) { context.trazo.homeCovers.prune(home.notebooks.map { it.id }) }
         }
     }
+    // Si la precarga termina después del primer cuadro, se muestra sin esperar la lectura de abajo.
+    LaunchedEffect(Unit) { repo.home.value?.let(::show) ?: show(repo.home.filterNotNull().first()) }
     // También cuando la sincronización trae cambios de otro dispositivo.
     val synced by repo.changes.collectAsState()
     LaunchedEffect(synced) { refresh() }
@@ -674,11 +685,7 @@ private fun NotebookCard(
                 if (cover != null) {
                     Image(cover, "Portada de ${nb.name}", Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop)
                 } else {
-                    // La primera hoja se decodifica acá, fuera del hilo principal, solo para las tarjetas que se ven.
-                    val ink by produceState(nb.thumbnail.inkIfDecoded, nb.thumbnail) {
-                        if (value == null) value = withContext(Dispatchers.Default) { nb.thumbnail.ink }
-                    }
-                    PageThumbnail(ink.orEmpty(), nb.paper, colors, Modifier.fillMaxSize().clip(shape))
+                    HomeCover(nb, colors, Modifier.fillMaxSize().clip(shape))
                 }
                 // Papel: lomo de cuaderno a la izquierda; Suizo: una franja roja fina.
                 when (style) {

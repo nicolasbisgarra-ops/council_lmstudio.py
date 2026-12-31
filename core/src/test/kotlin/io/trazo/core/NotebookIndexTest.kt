@@ -26,10 +26,26 @@ class NotebookIndexTest {
         assertEquals(99L, got.updatedAt)
         assertEquals(Paper.DOTS, got.paper)
         assertEquals("f1", got.folderId)
-        assertEquals(n.pages[0], got.firstPage())
         assertTrue(got.matches(123L, 456L))
         assertFalse(got.matches(124L, 456L))
         assertFalse(got.matches(123L, 457L))
+    }
+
+    @Test fun `el texto escrito dice la version y no lleva tinta`() {
+        val lazy = TrazoFormat.decodeLazy(TrazoFormat.encodeNotebook(notebook(1)))
+        val text = NotebookIndex.encode(listOf(NotebookIndex.entryOf("nb.trazo.json", 1L, 2L, lazy)))
+        // Sin la versión escrita, un APK anterior tomaría este índice como suyo y mostraría la lista vacía.
+        assertTrue(text, text.contains("\"version\":${NotebookIndex.VERSION}"))
+        assertFalse(text, text.contains("points"))
+    }
+
+    @Test fun `la primera hoja se lee sin el resto del archivo`() {
+        val n = notebook(3)
+        val whole = TrazoFormat.encodeNotebook(n)
+        // Cortado a mitad de la segunda hoja: lo que sigue a la primera no se lee.
+        val cut = whole.substring(0, whole.indexOf("\"p1\"") + 4)
+        val first = TrazoFormat.readFirstPage(cut.byteInputStream())!!
+        assertEquals(n.pages[0], TrazoFormat.decodePage(first))
     }
 
     @Test fun `un indice roto o de otra version no se usa`() {
