@@ -10,8 +10,8 @@ get() { # versión extensión sha256
   local name="android-all-instrumented-$1.$2" dir="$REPO/$BASE/$1" src
   mkdir -p "$dir"
   if ! echo "$3  $dir/$name" | sha256sum -c --status 2>/dev/null; then
-    for src in "${SOURCES[@]}"; do
-      curl -fsSL --retry 2 --retry-delay 5 -o "$dir/$name.part" "$src/$BASE/$1/$name" || continue
+    for src in "${SOURCES[@]}" "${SOURCES[@]}"; do
+      curl -fsSL --connect-timeout 20 -o "$dir/$name.part" "$src/$BASE/$1/$name" || continue
       if echo "$3  $dir/$name.part" | sha256sum -c --status; then mv "$dir/$name.part" "$dir/$name"; break; fi
       echo "Huella inesperada de $name en $src" >&2
     done
