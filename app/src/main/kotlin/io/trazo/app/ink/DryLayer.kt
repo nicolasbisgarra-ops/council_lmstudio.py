@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Rectángulo en coordenadas de la hoja (sin Android, para poder probarlo en la JVM). */
-internal data class DocRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+data class DocRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     val width: Float get() = right - left
     val height: Float get() = bottom - top
     val isEmpty: Boolean get() = !(right > left && bottom > top)
@@ -24,14 +24,11 @@ internal data class DocRect(val left: Float, val top: Float, val right: Float, v
 internal data class DryLayerPlan(val rect: DocRect, val scale: Float, val pxW: Int, val pxH: Int)
 
 /**
- * La capa seca como textura (API 29+): la tinta ya escrita se pinta una vez en una textura de la GPU y en cada
- * cuadro se dibuja esa textura, no los miles de trazos. Con 2.500 trazos, la prueba de la Tab S11 mostró que
- * volver a mandar la lista de dibujo completa costaba ~55 ms por cuadro en el hilo de render (y ~15 ms de GPU),
- * también al mover o hacer zoom. Con la textura, mover la hoja es copiar una imagen.
- *
- * La textura cubre lo visible más medio ancho/alto de margen a cada lado (hasta 4 pantallas de píxeles), a la
- * escala actual: nítida en reposo. Se vuelve a pintar solo cuando lo visible sale de ella, cuando el zoom se
- * alejó mucho de su escala, o al quedar quieto un momento con otra escala (para que quede nítida).
+ * La capa seca en texturas (API 29+): la tinta ya escrita se pinta una vez en la GPU y en cada cuadro se dibujan
+ * esas texturas, no los miles de trazos. Con 2.500 trazos, la prueba de la Tab S11 mostró que volver a mandar la
+ * lista de dibujo completa costaba ~55 ms por cuadro en el hilo de render (y ~15 ms de GPU), también al mover o
+ * hacer zoom. Las texturas son los mosaicos de [TileLayer]; acá quedan los umbrales de repintado y las cuentas de
+ * una textura única ([plan], [needsRebuild]), que hoy solo usan las pruebas.
  */
 internal object DryLayer {
     /** Lado máximo de la textura: 8192 lo aceptan las GPU de gama alta desde hace años. */

@@ -163,32 +163,39 @@ object PaperPainter {
         width: Float = Notebook.PAGE_WIDTH,
         height: Float = Notebook.PAGE_HEIGHT,
         colors: PaperColors = PaperColors.LIGHT,
+        /** Solo los renglones y puntos que caen en esta zona (un mosaico). */
+        clip: DocRect? = null,
     ): Unit = synchronized(this) {
         fill.color = colors.sheet
         canvas.drawRect(0f, 0f, width, height, fill)
         line.strokeWidth = 1.2f
         line.color = colors.line
         val step = 64f
+        // Primer renglón desde [start] que puede verse, y hasta dónde seguir.
+        fun first(start: Float, step: Float, lo: Float?) =
+            if (lo == null || lo <= start) start else start + kotlin.math.floor((lo - 2f - start) / step).coerceAtLeast(0f) * step
+        val maxX = if (clip == null) width else min(width, clip.right + 2f)
+        val maxY = if (clip == null) height else min(height, clip.bottom + 2f)
         when (paper) {
             Paper.PLAIN -> Unit
             Paper.LINES -> {
-                var y = 120f
-                while (y < height) { canvas.drawLine(0f, y, width, y, line); y += step }
+                var y = first(120f, step, clip?.top)
+                while (y < maxY) { canvas.drawLine(0f, y, width, y, line); y += step }
                 line.color = colors.margin
                 canvas.drawLine(60f, 0f, 60f, height, line)
             }
             Paper.GRID -> {
                 val g = step / 2
-                var x = g; while (x < width) { canvas.drawLine(x, 0f, x, height, line); x += g }
-                var y = g; while (y < height) { canvas.drawLine(0f, y, width, y, line); y += g }
+                var x = first(g, g, clip?.left); while (x < maxX) { canvas.drawLine(x, 0f, x, height, line); x += g }
+                var y = first(g, g, clip?.top); while (y < maxY) { canvas.drawLine(0f, y, width, y, line); y += g }
             }
             Paper.DOTS -> {
                 fill.color = colors.line
                 val g = step / 2
-                var y = g
-                while (y < height) {
-                    var x = g
-                    while (x < width) { canvas.drawCircle(x, y, 1.6f, fill); x += g }
+                var y = first(g, g, clip?.top)
+                while (y < maxY) {
+                    var x = first(g, g, clip?.left)
+                    while (x < maxX) { canvas.drawCircle(x, y, 1.6f, fill); x += g }
                     y += g
                 }
             }
