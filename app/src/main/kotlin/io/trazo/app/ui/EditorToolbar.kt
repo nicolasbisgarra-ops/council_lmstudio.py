@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -123,8 +124,8 @@ class EditorActions(
 /**
  * Barra superior del editor, al estilo de las apps de notas: volver, título y páginas, deshacer y
  * rehacer siempre a mano, herramientas con ícono, colores rápidos, gestos, patrones y zoom.
- * En una sola fila necesita unos 1100 dp (tablet apaisada); por debajo va en dos filas, con las
- * herramientas centradas debajo, en tantos renglones como hagan falta (teléfono).
+ * En una sola fila necesita unos 1100 dp (tablet apaisada); por debajo va en dos filas. El teléfono
+ * usa su propia barra ([PhoneBar]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -139,6 +140,11 @@ fun EditorTopBar(
     /** Pegada arriba (deja lugar a la barra de estado) o abajo (a la de navegación). */
     atTop: Boolean = true,
 ) {
+    val config = LocalConfiguration.current
+    if (minOf(config.screenWidthDp, config.screenHeightDp) < 600) {
+        PhoneBar(vm, title, settings, update, actions, handle, atTop)
+        return
+    }
     var panel by remember { mutableStateOf<BarPanel?>(null) }
     val scheme = MaterialTheme.colorScheme
     Probe("bar")
@@ -146,21 +152,18 @@ fun EditorTopBar(
         BoxWithConstraints(if (atTop) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding()) {
             val layout = ToolbarPreferences.layoutForWidth(maxWidth.value, androidx.compose.ui.platform.LocalDensity.current.fontScale)
             val compact = layout != ToolbarLayoutMode.WIDE_SINGLE_ROW
-            val tablet = layout == ToolbarLayoutMode.TABLET_COMPACT
             val chromeButtonSize = ToolbarPreferences.chromeButtonSizeDp(layout).dp
             val nav: @Composable () -> Unit = {
-                NavGroup(vm, title, actions, Modifier.widthIn(max = if (compact) 400.dp else 240.dp), chromeButtonSize)
+                NavGroup(vm, title, actions, Modifier.widthIn(max = if (compact) 400.dp else 330.dp), chromeButtonSize)
             }
             val history: @Composable () -> Unit = {
                 UndoButton(vm, chromeButtonSize)
                 RedoButton(vm, chromeButtonSize)
                 ToolButton(AiStarsIcon, "Modo IA", onClick = actions.onAi, tint = Color.Unspecified, size = chromeButtonSize)
             }
-            // Mantener los grupos completos deja el rail inferior desplazable sin cortar acciones.
             val drawGroup: @Composable () -> Unit = {
                 ToolsGroup(vm, settings, update, actions, panel) { panel = it }
             }
-            // Grupo aparte: en teléfono baja de renglón entero y no empuja «Insertar patrón» fuera del borde.
             val modeGroup: @Composable () -> Unit = { ModeButtons(settings, update, actions.onInsert) }
             val colorGroup: @Composable () -> Unit = { ColorStrip(vm, settings, actions) }
             val viewGroup: @Composable () -> Unit = {
@@ -173,36 +176,19 @@ fun EditorTopBar(
             val groups = listOf(drawGroup, modeGroup, colorGroup, viewGroup)
             if (compact) {
                 Column {
-                    Row(Modifier.fillMaxWidth().heightIn(min = if (tablet) 56.dp else 52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         handle?.invoke()
                         Box(Modifier.weight(1f)) { nav() }
-                        // En teléfono los tres controles de historial pasan al rail desplazable:
-                        // así las cuatro acciones de navegación no estrangulan el título.
-                        if (tablet) history()
+                        history()
                         EditorMenu(vm, actions, chromeButtonSize)
                     }
-                    // Tableta: una fila deslizable. Teléfono: cada grupo baja de renglón entero, así
-                    // ninguna acción (la paleta, insertar patrón) queda escondida fuera de la pantalla.
-                    val railModifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp)
-                    val rail: @Composable () -> Unit = {
-                        if (!tablet) {
-                            Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) { history() }
-                        }
-                        groups.forEach { group ->
-                            Row(Modifier.heightIn(min = if (tablet) 52.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) { group() }
-                        }
-                    }
-                    // En pantallas bajas (teléfono acostado) la barra no crece: la hoja necesita el alto.
-                    val wrap = !tablet && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 600
-                    if (!wrap) Row(
-                        railModifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(if (tablet) 16.dp else 12.dp),
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                    ) { rail() } else FlowRow(
-                        railModifier,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) { rail() }
+                    ) {
+                        groups.forEach { group -> Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) { group() } }
+                    }
                 }
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -380,17 +366,18 @@ internal fun ColorStrip(
     actions: EditorActions,
     max: Int = Int.MAX_VALUE,
     square: Boolean = false,
+    onPickColor: (ColorTarget) -> Unit = actions.onPickColor,
 ) {
     val highlighter = vm.editorTool == EditorTool.HIGHLIGHTER
     val colors = if (highlighter) HighlighterPalette.take(settings.quickColors.size) else settings.quickColors
     val current = if (highlighter) settings.highlighterColor else settings.penColor
     colors.take(max).forEachIndexed { i, c ->
-        val onLong = if (highlighter) null else ({ actions.onPickColor(ColorTarget.Quick(i)) })
+        val onLong = if (highlighter) null else ({ onPickColor(ColorTarget.Quick(i)) })
         if (square) SquareSwatch(c, c == current, { actions.onQuickColor(c) }, onLong)
         else ColorDot(c, selected = c == current, onClick = { actions.onQuickColor(c) }, size = 22.dp, onLongClick = onLong)
     }
     RainbowDot(
-        onClick = { actions.onPickColor(if (highlighter) ColorTarget.Highlighter else ColorTarget.Pen) },
+        onClick = { onPickColor(if (highlighter) ColorTarget.Highlighter else ColorTarget.Pen) },
         size = 22.dp,
         description = "Otro color",
     )

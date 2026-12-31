@@ -138,17 +138,20 @@ fun ToolButton(
         showHint = false
         if (hovered) { delay(HINT_DELAY_MS); showHint = true }
     }
+    val shape = LocalUiStyle.current.toolShape
     Box(
         modifier
             .size(size)
             .hoverTracking { hovered = it }
-            .clip(CircleShape)
-            .background(bg)
+            .clip(shape)
             .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick, role = Role.Button)
             .semantics {
                 contentDescription = description
                 this.selected = selected
             }
+            // El fondo va 2 dp adentro: dos botones elegidos vecinos no se tocan.
+            .padding(2.dp)
+            .background(bg, shape)
             .alpha(if (enabled) 1f else 0.35f),
         contentAlignment = Alignment.Center,
     ) {
@@ -178,12 +181,14 @@ fun RowsWheel(rows: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier,
         showHint = false
         if (hovered) { delay(HINT_DELAY_MS); showHint = true }
     }
+    val shape = LocalUiStyle.current.toolShape
     Box(
         modifier
             .size(size)
             .hoverTracking { hovered = it }
-            .clip(CircleShape)
-            .background(bg)
+            .clip(shape)
+            .padding(2.dp)
+            .background(bg, shape)
             .pointerInput(Unit) {
                 detectTapGestures { onChange((current + 1) % (MAX_WHEEL_ROWS + 1)) }
             }

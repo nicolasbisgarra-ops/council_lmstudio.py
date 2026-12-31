@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
@@ -802,6 +804,7 @@ private fun TeachSheet(
 }
 
 /** Panel lateral de tablet: los patrones a mano para insertar con un toque. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PatternRail(
     patterns: List<InkPattern>,
@@ -811,11 +814,14 @@ private fun PatternRail(
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(232.dp).fillMaxHeight()) {
         Column(Modifier.padding(horizontal = 8.dp)) {
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onMinimize) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Minimizar patrones")
+            // Con letra grande «Biblioteca» baja de renglón en vez de partir «Patrones».
+            FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onMinimize) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Minimizar patrones")
+                    }
+                    SectionLabel("Patrones")
                 }
-                SectionLabel("Patrones", Modifier.weight(1f))
                 TextButton(onClick = onLibrary) { Text("Biblioteca") }
             }
             PatternPicker(patterns, onInsert, Modifier.weight(1f), minTile = 96.dp, showSections = false)

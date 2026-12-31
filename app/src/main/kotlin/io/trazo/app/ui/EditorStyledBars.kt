@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -81,6 +82,16 @@ internal val UiStyle.editorLook: EditorLook
         UiStyle.GRAFITO -> GraphiteLook
         UiStyle.PASTEL -> PastelLook
         UiStyle.FLOTANTE -> FloatingLook
+    }
+
+/** Forma del botón elegido; recto en Suizo, redondo en el clásico. */
+internal val UiStyle.toolShape: Shape
+    get() = when (this) {
+        UiStyle.CLASSIC -> CircleShape
+        UiStyle.PAPEL -> RoundedCornerShape(10.dp)
+        UiStyle.GRAFITO, UiStyle.FLOTANTE -> RoundedCornerShape(12.dp)
+        UiStyle.PASTEL -> RoundedCornerShape(16.dp)
+        UiStyle.SUIZO -> RectangleShape
     }
 
 /** La barra pegada a un borde, con las esquinas del estilo del lado de la hoja. */
@@ -214,10 +225,10 @@ private val WidthNames = listOf("Grosor fino", "Grosor medio", "Grosor grueso")
 
 /** Tres grosores a un toque, como muestras de línea (del resaltador si está elegido). */
 @Composable
-private fun QuickWidths(bar: StyledBar) {
-    val highlighter = bar.vm.editorTool == EditorTool.HIGHLIGHTER
+internal fun QuickWidths(vm: EditorViewModel, settings: TrazoSettings, update: ((TrazoSettings) -> TrazoSettings) -> Unit) {
+    val highlighter = vm.editorTool == EditorTool.HIGHLIGHTER
     val widths = if (highlighter) HighlighterWidths else PenWidths
-    val current = if (highlighter) bar.settings.highlighterWidth else bar.settings.penWidth
+    val current = if (highlighter) settings.highlighterWidth else settings.penWidth
     val nearest = widths.minBy { abs(it - current) }
     val scheme = MaterialTheme.colorScheme
     widths.forEachIndexed { i, w ->
@@ -228,9 +239,9 @@ private fun QuickWidths(bar: StyledBar) {
                 .clip(MaterialTheme.shapes.small)
                 .background(if (on) scheme.primaryContainer else Color.Transparent)
                 .clickable(role = Role.Button) {
-                    bar.update { if (highlighter) it.copy(highlighterWidth = w) else it.copy(penWidth = w) }
-                    val tool = bar.vm.editorTool
-                    if (!highlighter && tool != EditorTool.PEN && tool != EditorTool.SHAPE) bar.vm.selectTool(EditorTool.PEN)
+                    update { if (highlighter) it.copy(highlighterWidth = w) else it.copy(penWidth = w) }
+                    val tool = vm.editorTool
+                    if (!highlighter && tool != EditorTool.PEN && tool != EditorTool.SHAPE) vm.selectTool(EditorTool.PEN)
                 }
                 .semantics { contentDescription = WidthNames[i]; selected = on },
             contentAlignment = Alignment.Center,
@@ -383,7 +394,7 @@ private fun LineBar(bar: StyledBar, inset: Modifier) {
                 BarDivider()
                 Colors(bar, max = if (names) 4 else Int.MAX_VALUE)
                 BarDivider()
-                QuickWidths(bar)
+                QuickWidths(bar.vm, bar.settings, bar.update)
                 Extras(bar)
             }
             val end: @Composable () -> Unit = {
@@ -486,7 +497,7 @@ internal fun EditorRail(bar: StyledBar) {
             Extras(bar)
             HorizontalDivider(Modifier.width(40.dp).padding(vertical = 4.dp), color = scheme.outlineVariant)
             Colors(bar, max = 4)
-            QuickWidths(bar)
+            QuickWidths(bar.vm, bar.settings, bar.update)
         }
     }
 }
@@ -526,7 +537,7 @@ internal fun EditorCard(bar: StyledBar) {
                 }
                 group { bar.handle(); Tools(bar); BarDivider() }
                 group { Colors(bar); BarDivider() }
-                group { QuickWidths(bar); Extras(bar); BarDivider(); History(bar) }
+                group { QuickWidths(bar.vm, bar.settings, bar.update); Extras(bar); BarDivider(); History(bar) }
             }
         }
     }
@@ -588,7 +599,7 @@ internal fun EditorSideIsland(bar: StyledBar) {
             ) {
                 Colors(bar)
                 HorizontalDivider(Modifier.width(28.dp).padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                QuickWidths(bar)
+                QuickWidths(bar.vm, bar.settings, bar.update)
                 Extras(bar)
             }
         }
