@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -133,7 +134,8 @@ fun HomeCover(nb: NotebookSummary, colors: PaperColors, modifier: Modifier = Mod
         val image by produceState(covers.cached(nb, look), nb, look) {
             covers.cover(nb, look)?.let { value = it }
         }
-        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+        // Si la tapa es más baja que la hoja, se ve el principio de la hoja.
+        image?.let { Image(it, null, Modifier.fillMaxSize(), alignment = Alignment.TopCenter, contentScale = ContentScale.Crop) }
             ?: PageThumbnail(emptyList(), nb.paper, colors, Modifier.fillMaxSize())
     }
 }

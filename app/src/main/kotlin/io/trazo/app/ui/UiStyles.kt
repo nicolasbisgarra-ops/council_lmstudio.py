@@ -254,3 +254,7 @@ private fun shapes(xs: Int, s: Int, m: Int, l: Int, xl: Int) = Shapes(
     extraSmall = RoundedCornerShape(xs.dp), small = RoundedCornerShape(s.dp), medium = RoundedCornerShape(m.dp),
     large = RoundedCornerShape(l.dp), extraLarge = RoundedCornerShape(xl.dp),
 )
+
+/** En Pastel, la tapa y el chip de los cuadernos sin carpeta. */
+val PastelNoFolder = Color(0xFFFFF1C9)
+val PastelNoFolderInk = Color(0xFF7A5B10)

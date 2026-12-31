@@ -81,14 +81,19 @@ fun rememberReorderableState(
     return state
 }
 
+/** Un arrastre en curso, sea en lista o en grilla. */
+interface DragState {
+    val draggingKey: Any?
+}
+
 /** Estado de un arrastre; la lista y su persistencia quedan a cargo de quien lo usa. */
 class ReorderableState internal constructor(
     private val listState: LazyListState,
     private val edgeSizePx: Float,
     private val maxScrollPxPerSecond: Float,
     private val onMove: (Int, Int) -> Unit,
-) {
-    var draggingKey: Any? by mutableStateOf(null)
+) : DragState {
+    override var draggingKey: Any? by mutableStateOf(null)
         private set
 
     // Solo contiene filas compuestas (visibles, prefetched o fijadas), no toda la lista.
