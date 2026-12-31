@@ -200,6 +200,21 @@ class InkController(
     private var dragStartX = 0f
     private var dragStartY = 0f
     private var dragged = false
+    private var dragIdSet: Set<String> = emptySet()
+    private var dragAffine: Affine? = null
+
+    /**
+     * Ids de los trazos que se están arrastrando o escalando ahora (vacío si no hay arrastre, o si la selección
+     * lleva imágenes). Mientras dura, el lienzo pinta la hoja sin ellos una sola vez y los dibuja encima en cada
+     * cuadro: antes regrababa la hoja entera (papel y textura incluidos) en cada movimiento del lápiz.
+     */
+    val draggingIds: Set<String>
+        get() = if (dragged && dragImages.isEmpty() && (mode == Mode.MOVE_SELECTION || mode == Mode.SCALE_SELECTION)) dragIdSet else emptySet()
+
+    /** Los trazos de [draggingIds] tal como estaban al empezar el arrastre. */
+    val dragOriginalStrokes: List<InkStroke> get() = dragOriginals
+    /** Lo que se les aplicó hasta ahora; null sin arrastre. */
+    val dragTransform: Affine? get() = dragAffine.takeIf { draggingIds.isNotEmpty() }
 
     // Forma dinámica (paramétrica) seleccionada; excluye a [selection].
     var selectedShapeId: String? = null
@@ -319,11 +334,27 @@ class InkController(
 
     val lassoPath: List<InkPoint> get() = if (mode == Mode.LASSO_PATH) lassoPoints else emptyList()
 
+    private var boundsPage: PageState? = null
+    private var boundsVersion = -1L
+    private var boundsOf: List<String> = emptyList()
+    private var boundsCache: Bounds? = null
+
+    /** Se calcula una vez por cambio de la hoja o de la selección: se lee en cada cuadro. */
     val selectionBounds: Bounds?
         get() {
-            val strokes = selection.mapNotNull { page.find(it) }.takeIf { it.isNotEmpty() }?.bounds()
-            val images = selectedImages().map { it.bounds }.reduceOrNull(Bounds::union)
-            return if (strokes != null && images != null) strokes.union(images) else strokes ?: images
+            val ids = selection
+            if (ids.isEmpty()) return null
+            if (page !== boundsPage || page.version != boundsVersion || ids !== boundsOf) {
+                val wanted = ids.toHashSet()
+                var out: Bounds? = null
+                for (s in page.strokes) if (s.id in wanted) out = s.bounds.let { b -> out?.union(b) ?: b }
+                for (i in page.images) if (i.id in wanted) out = out?.union(i.bounds) ?: i.bounds
+                boundsCache = out
+                boundsPage = page
+                boundsVersion = page.version
+                boundsOf = ids
+            }
+            return boundsCache
         }
 
     /** Imágenes que están en la selección, en su orden de la hoja. */
@@ -503,11 +534,17 @@ class InkController(
                 }
                 resetContact()
             }
+            // Un solo aviso y después de registrar el paso: el editor relee «Deshacer» con cada evento.
             Mode.ERASE, Mode.STROKE_ERASE -> {
-                penMove(x, y, pressure, timeMs)
-                val erased = eraseEdit()
-                history.record(erased, erasePositions)
-                if (!erased.isEmpty) refreshCalcs(erased.added)
+                batch {
+                    penMove(x, y, pressure, timeMs)
+                    val erased = eraseEdit()
+                    history.record(erased, erasePositions)
+                    if (!erased.isEmpty) {
+                        refreshCalcs(erased.added)
+                        emit(InkEvent.PageChanged)
+                    }
+                }
                 resetContact()
             }
             Mode.LASSO_PATH -> {
@@ -521,8 +558,9 @@ class InkController(
                 emit(InkEvent.SelectionChanged)
             }
             Mode.MOVE_SELECTION, Mode.SCALE_SELECTION -> {
-                dragTo(x, y)
-                if (dragged) {
+                batch {
+                    dragTo(x, y)
+                    if (!dragged) return@batch
                     val finals = dragOriginals.mapNotNull { page.find(it.id) }
                     val finalImages = dragImages.mapNotNull { page.findImage(it.id) }
                     history.record(
@@ -1243,9 +1281,12 @@ class InkController(
 
     private fun startDrag(m: Mode, bounds: Bounds) {
         mode = m
-        dragOriginals = selection.mapNotNull { page.find(it) }
+        dragIdSet = selection.toHashSet()
+        // En el orden de la hoja: el lienzo los dibuja así mientras se arrastran.
+        dragOriginals = page.strokes.filter { it.id in dragIdSet }
         dragImages = selectedImages()
         dragBounds = bounds
+        dragAffine = null
     }
 
     private fun dragTo(x: Float, y: Float) {
@@ -1262,6 +1303,7 @@ class InkController(
             val s = (((b.width + dx) / w0 + (b.height + dy) / h0) / 2f).coerceIn(0.1f, 20f)
             Affine.scale(s, b.left, b.top)
         }
+        dragAffine = t
         page.apply(StrokeEdit(
             dragOriginals, dragOriginals.map { it.transformed(t) }, StrokeEdit.Kind.TRANSFORM,
             removedImages = dragImages, addedImages = dragImages.map { it.transformed(t) },
@@ -1305,6 +1347,7 @@ class InkController(
         pendingConvert = null
         lassoPoints.clear()
         dragOriginals = emptyList()
+        dragIdSet = emptySet()
         dragImages = emptyList()
         dragBounds = null
         contactTool = null

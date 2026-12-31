@@ -1,6 +1,16 @@
 package io.trazo.app
 
 import android.os.Bundle
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -54,14 +64,16 @@ sealed interface Screen {
 }
 
 /** Entrada de la pila: cada pantalla tiene su propio almacén de ViewModels, que se limpia al salir. */
-class NavEntry(val screen: Screen) : ViewModelStoreOwner {
+class NavEntry(val screen: Screen, val id: Int) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 }
 
 /** Pila de pantallas; sobrevive a rotaciones. */
 class NavViewModel : ViewModel() {
-    val stack = mutableStateListOf(NavEntry(Screen.Notebooks))
-    fun push(s: Screen) { stack += NavEntry(s) }
+    // Arranca en la hora para no heredar el estado guardado de una ejecución anterior (la pila no se guarda).
+    private var nextId = (System.currentTimeMillis() / 1000).toInt()
+    val stack = mutableStateListOf(NavEntry(Screen.Notebooks, 0))
+    fun push(s: Screen) { stack += NavEntry(s, nextId++) }
     fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex).viewModelStore.clear() }
     override fun onCleared() { stack.forEach { it.viewModelStore.clear() } }
 }
@@ -170,16 +182,43 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val TRANSITION_MS = 140
+
 @Composable
 private fun TrazoRoot(nav: NavViewModel, banner: String?) {
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
     val entry = nav.stack.last()
     val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.SideEffect { context.trazo.deviceLog.screen = entry.screen::class.simpleName ?: "" }
-    Box(Modifier.fillMaxSize()) {
+    // Guarda el estado (desplazamiento, campos) de las pantallas que quedan debajo.
+    val saved = rememberSaveableStateHolder()
+    val first = remember { entry }
+    var navigated by remember { mutableStateOf(false) }
+    if (entry !== first) navigated = true
+    // El estado de las pantallas que salieron de la pila se descarta.
+    val visited = remember { mutableSetOf<Int>() }
+    LaunchedEffect(entry) {
+        visited += entry.id
+        val live = nav.stack.map { it.id }
+        visited.filterNot { it in live }.forEach { saved.removeState(it); visited -= it }
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         key(entry) {
-            CompositionLocalProvider(LocalViewModelStoreOwner provides entry) {
-                ScreenContent(entry.screen, nav)
+            // Entrada corta: solo la pantalla nueva aparece, sin componer las dos a la vez.
+            val enter = remember { Animatable(if (navigated) 0.3f else 1f) }
+            LaunchedEffect(Unit) { enter.animateTo(1f, tween(TRANSITION_MS)) }
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    alpha = enter.value
+                    translationY = (1f - enter.value) * 16.dp.toPx()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                },
+            ) {
+                saved.SaveableStateProvider(entry.id) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides entry) {
+                        ScreenContent(entry.screen, nav)
+                    }
+                }
             }
         }
         if (banner != null) {

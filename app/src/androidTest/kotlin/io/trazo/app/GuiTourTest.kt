@@ -172,40 +172,49 @@ class GuiTourTest {
     }
 
     /**
-     * Desliza la barra hasta que [desc] se vea entero. Por accesibilidad y no con un gesto: en el
-     * emulador de CI el deslizamiento con el dedo no movía la fila.
+     * Desliza la barra hasta que [desc] se vea entero. Por accesibilidad y no solo con un gesto: en el
+     * emulador de CI el deslizamiento con el dedo no siempre movía la fila.
      */
     private fun scrollToolbarTo(desc: String, y: Int) {
         val tried = mutableListOf<String>()
-        repeat(12) { i ->
+        var forward = true
+        repeat(16) { i ->
+            forgetOldTree()
             // Lo que queda fuera de la fila no está en el árbol: si no aparece, se sigue deslizando.
             val b = device.findObject(By.desc(desc))?.visibleBounds
-            // Entero = no recortado por el borde: los botones redondos miden algo menos de ancho que de alto.
-            // Entero en pantalla (puede tocar el borde) y sin recortar a lo ancho.
+            // Entero en pantalla (puede tocar el borde) y sin recortar ni a lo ancho ni a lo alto: los botones
+            // redondos miden casi lo mismo de ancho que de alto. Fuera de la fila, UiAutomator puede dar una
+            // franja de 1 px pegada al borde de la barra, que no se puede tocar.
             if (b != null && b.left >= 0 && b.top >= 0 && b.right <= device.displayWidth && b.bottom <= device.displayHeight &&
-                b.width() * 5 >= b.height() * 4
+                b.width() * 5 >= b.height() * 4 && b.height() * 5 >= b.width() * 4
             ) return
-            // Se alternan tres vías porque cada emulador responde a una distinta: el gesto de
-            // UiAutomator dentro de la fila, la acción de accesibilidad «a la derecha» y la «adelante».
-            val row = device.findObjects(By.scrollable(true)).firstOrNull {
-                val r = it.visibleBounds
-                y in r.top..r.bottom && r.width() > r.height()
-            }
-            when (i % 3) {
-                0 -> {
-                    row?.setGestureMargins(row.visibleBounds.width() / 8, 0, row.visibleBounds.width() / 8, 0)
-                    tried += "gesto:${row?.visibleBounds}:${row?.scroll(androidx.test.uiautomator.Direction.RIGHT, 0.8f)}"
+            // Se alternan el gesto de UiAutomator, corto para no pasarse, y la acción de accesibilidad, que avanza
+            // una pantalla de la fila. Al llegar a una punta se vuelve para el otro lado.
+            val node = scrollableAt(instrumentation.uiAutomation.rootInActiveWindow, y)
+            if (i % 2 == 0) {
+                val row = device.findObjects(By.scrollable(true)).firstOrNull {
+                    val r = it.visibleBounds
+                    y in r.top..r.bottom && r.width() > r.height()
                 }
-                else -> {
-                    val node = scrollableAt(instrumentation.uiAutomation.rootInActiveWindow, y)
-                    val action = if (i % 3 == 1) android.R.id.accessibilityActionScrollRight
-                    else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                    tried += "a11y$action:${node?.className}:${node?.performAction(action)}"
-                }
+                row?.setGestureMargins(row.visibleBounds.width() / 8, 0, row.visibleBounds.width() / 8, 0)
+                val to = if (forward) androidx.test.uiautomator.Direction.RIGHT else androidx.test.uiautomator.Direction.LEFT
+                tried += "gesto $to ${row?.visibleBounds}: ${row?.scroll(to, 0.4f)}"
+            } else {
+                val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                val moved = node?.performAction(action) == true
+                tried += "accesibilidad ${if (forward) "adelante" else "atrás"}: $moved"
+                if (!moved) forward = !forward
             }
             SystemClock.sleep(500)
+            tried += "se ve ${b ?: "no"}"
         }
+        forgetOldTree()
         error("$desc no quedó a la vista. Intentos: $tried. En pantalla: ${onScreen()}")
+    }
+
+    /** Volver a poner la configuración vacía lo que UiAutomation recordaba: si no, puede dar la fila como estaba antes de deslizarla. */
+    private fun forgetOldTree() {
+        instrumentation.uiAutomation.serviceInfo = instrumentation.uiAutomation.serviceInfo
     }
 
     /** El nodo deslizable más bajo que cruza la altura [y]. */

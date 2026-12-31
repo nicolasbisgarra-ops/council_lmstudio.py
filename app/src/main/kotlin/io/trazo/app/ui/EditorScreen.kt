@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -70,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.trazo.app.data.BarDock
+import io.trazo.app.data.UiStyle
 import io.trazo.app.ink.InkCanvasView
 import io.trazo.app.trazo
 import io.trazo.core.InkEvent
@@ -133,6 +138,11 @@ fun EditorScreen(
     val paper = paperColors(settings.paperTone)
     val accent = MaterialTheme.colorScheme.primary.toArgb()
 
+    Probe("screen")
+    // Nada de esto se lee suelto: el autoguardado reemplaza el cuaderno después de cada trazo.
+    val hasNotebook by remember(vm) { derivedStateOf { vm.notebook != null } }
+    val title by remember(vm) { derivedStateOf { vm.notebook?.name.orEmpty() } }
+
     LaunchedEffect(settings, density) { vm.applySettings(settings, density) }
     LaunchedEffect(paper.dark) { vm.darkPaper = paper.dark }
 
@@ -170,7 +180,9 @@ fun EditorScreen(
             when (e) {
                 // Una interrupción nunca convierte un gesto a medio sostener.
                 Lifecycle.Event.ON_PAUSE -> vm.controller.cancel()
-                Lifecycle.Event.ON_STOP -> vm.saveNow()
+                // A segundo plano: se guarda fuera del hilo principal, esperando como mucho medio segundo a que
+                // llegue a disco (si la sincronización tiene el candado, la pantalla no se congela esperándola).
+                Lifecycle.Event.ON_STOP -> vm.saveNow(waitMillis = 500)
                 else -> Unit
             }
         }
@@ -209,8 +221,7 @@ fun EditorScreen(
         }
         return
     }
-    val notebook = vm.notebook
-    if (notebook == null) {
+    if (!hasNotebook) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (vm.loading) {
                 CircularProgressIndicator()
@@ -276,6 +287,12 @@ fun EditorScreen(
     val selectionMover = rememberBarMover { d, f -> store.update { it.copy(selectionDock = d, selectionFree = f) } }
     val dock = settings.toolbarDock
     val toolHandle: @Composable () -> Unit = { DragHandle(toolMover) }
+    // La distribución propia del estilo es la de la posición por omisión, y solo en tablet.
+    val config = LocalConfiguration.current
+    val uiStyle = LocalUiStyle.current
+    val look = uiStyle.editorLook.takeIf {
+        uiStyle != UiStyle.CLASSIC && dock == BarDock.TOP && minOf(config.screenWidthDp, config.screenHeightDp) >= 600
+    }
     BoxWithConstraints(Modifier.fillMaxSize().barContainer(toolMover)) {
         val actions = EditorActions(
             onBack = { vm.saveNow(); onBack() },
@@ -295,7 +312,7 @@ fun EditorScreen(
                 exportAsk = true
             },
             onPng = {
-                if (vm.usesAi) exportAsk = false else { exportAi = false; pngLauncher.launch("${notebook.name} - página ${vm.pageIndex + 1}.png") }
+                if (vm.usesAi) exportAsk = false else { exportAi = false; pngLauncher.launch("$title - página ${vm.pageIndex + 1}.png") }
             },
             onPatterns = onPatterns,
             onSettings = onSettings,
@@ -310,221 +327,230 @@ fun EditorScreen(
             )
         }
 
-        Scaffold(
-            topBar = {
-                // An empty layout here would suppress Scaffold's status-bar inset in side/free mode.
-                if (dock == BarDock.TOP || study.examActive) {
-                    Column(if (study.examActive) Modifier.statusBarsPadding() else Modifier) {
-                        if (study.examActive) Surface(color = MaterialTheme.colorScheme.errorContainer) {
-                            TextButton(onClick = onExam) { Text("Examen activo · Volver a las preguntas") }
+        val styled = look?.let { StyledBar(vm, settings, store::update, actions, title, it, toolHandle) }
+        Row(Modifier.fillMaxSize()) {
+            if (styled?.look?.barLayout == BarLayout.RAIL) EditorRail(styled)
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                topBar = {
+                    // An empty layout here would suppress Scaffold's status-bar inset in side/free mode.
+                    if (dock == BarDock.TOP || study.examActive) {
+                        Column(if (study.examActive) Modifier.statusBarsPadding() else Modifier) {
+                            if (study.examActive) Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                                TextButton(onClick = onExam) { Text("Examen activo · Volver a las preguntas") }
+                            }
+                            when {
+                                dock != BarDock.TOP -> Unit
+                                styled != null -> StyledTopBar(styled, statusBar = !study.examActive)
+                                else -> EditorTopBar(vm, title, settings, store::update, actions, handle = toolHandle)
+                            }
                         }
-                        if (dock == BarDock.TOP) EditorTopBar(vm, notebook.name, settings, store::update, actions, handle = toolHandle)
                     }
-                }
-            },
-            bottomBar = {
-                if (dock == BarDock.BOTTOM) EditorTopBar(vm, notebook.name, settings, store::update, actions, handle = toolHandle, atTop = false)
-            },
-            snackbarHost = { SnackbarHost(snackbar) },
-            containerColor = Color(paper.desk),
-        ) { padding ->
-            BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
-                // En tablet los patrones quedan en un panel lateral; en teléfono, en la hoja inferior.
-                val wide = maxWidth >= 840.dp
-                val chatFixed = maxWidth >= 720.dp
-                val chatWidth = if (maxWidth >= 1100.dp) 400.dp else 340.dp
-                // Ancho del chat: el guardado (o el de por omisión), entre 240 dp y 80 % (92 % en teléfono) de la pantalla.
-                val chatMaxDp = maxOf(240f, maxWidth.value * if (chatFixed) 0.8f else 0.92f)
-                val chatDefaultDp = if (chatFixed) chatWidth.value else maxWidth.value * 0.92f
-                val chatWidthNow = (chatDragDp ?: settings.chatWidthDp.takeIf { it > 0f } ?: chatDefaultDp).coerceIn(240f, chatMaxDp)
-                val chat: @Composable (Modifier) -> Unit = { m ->
-                    AiChatPanel(
-                        vm, m,
-                        fontSp = settings.chatFontSp,
-                        onFontSp = { sp -> store.update { it.copy(chatFontSp = sp) } },
-                        onResizeBy = { d -> chatDragDp = (chatWidthNow + d).coerceIn(240f, chatMaxDp) },
-                        onResizeEnd = {
-                            chatDragDp?.let { w -> store.update { it.copy(chatWidthDp = w) } }
-                            chatDragDp = null
-                        },
-                    )
-                }
-                val budget = TabletLayoutPolicy.decide(TabletLayoutPolicy.Input(
-                    availableWidthDp = maxWidth.value.toInt(),
-                    fontScale = LocalDensity.current.fontScale,
-                    sideToolbarWidthDp = if (dock == BarDock.LEFT || dock == BarDock.RIGHT) ToolbarPreferences.SIDE_WIDTH_DP else 0,
-                    pagesRequested = true,
-                    pagesPanelWidthDp = if (pagesOpen) TabletLayoutPolicy.DEFAULT_PAGES_PANEL_DP else 0,
-                    patternRailRequested = wide,
-                    patternRailWidthDp = if (railOpen) 232 else 40,
-                ))
-                val previewOpen = pagesOpen
-                val fixedPages = budget.showFixedPages && previewOpen
-                Row(Modifier.fillMaxSize()) {
-                    if (dock == BarDock.LEFT) sideToolbar()
-                    if (fixedPages) {
-                        PagesPanel(vm, paper, onDelete = { deletePageAt = it }, onMinimize = { pagesOpen = false })
+                },
+                bottomBar = {
+                    if (dock == BarDock.BOTTOM) EditorTopBar(vm, title, settings, store::update, actions, handle = toolHandle, atTop = false)
+                    if (styled?.look?.barLayout == BarLayout.CARD) EditorCard(styled)
+                },
+                snackbarHost = { SnackbarHost(snackbar) },
+                containerColor = Color(paper.desk),
+            ) { padding ->
+                BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
+                    Probe("content")
+                    // En tablet los patrones quedan en un panel lateral; en teléfono, en la hoja inferior.
+                    val wide = maxWidth >= 840.dp
+                    val chatFixed = maxWidth >= 720.dp
+                    val chatWidth = if (maxWidth >= 1100.dp) 400.dp else 340.dp
+                    // Ancho del chat: el guardado (o el de por omisión), entre 240 dp y 80 % (92 % en teléfono) de la pantalla.
+                    val chatMaxDp = maxOf(240f, maxWidth.value * if (chatFixed) 0.8f else 0.92f)
+                    val chatDefaultDp = if (chatFixed) chatWidth.value else maxWidth.value * 0.92f
+                    val chatWidthNow = (chatDragDp ?: settings.chatWidthDp.takeIf { it > 0f } ?: chatDefaultDp).coerceIn(240f, chatMaxDp)
+                    val chat: @Composable (Modifier) -> Unit = { m ->
+                        AiChatPanel(
+                            vm, m,
+                            fontSp = settings.chatFontSp,
+                            onFontSp = { sp -> store.update { it.copy(chatFontSp = sp) } },
+                            onResizeBy = { d -> chatDragDp = (chatWidthNow + d).coerceIn(240f, chatMaxDp) },
+                            onResizeEnd = {
+                                chatDragDp?.let { w -> store.update { it.copy(chatWidthDp = w) } }
+                                chatDragDp = null
+                            },
+                        )
                     }
-                    // Chat de revisión fijo a la izquierda de la hoja cuando entra; en teléfono va encima.
-                    if (vm.chatOpen && chatFixed) {
-                        chat(Modifier.width(chatWidthNow.dp).fillMaxHeight())
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight().barContainer(selectionMover).onSizeChanged { canvasSize = it.width to it.height; vm.viewSize = canvasSize }) {
-                        AndroidView(
-                            factory = { ctx ->
-                                InkCanvasView(ctx).apply {
-                                    viewport = vm.viewport
-                                    controller = vm.controller
-                                    onTwoFingerTap = vm::undo
-                                    val toggleGestures = {
-                                        store.update { it.copy(gesturesEnabled = !it.gesturesEnabled) }
-                                        val on = store.settings.value.gesturesEnabled
-                                        scope.launch {
-                                            snackbar.currentSnackbarData?.dismiss()
-                                            snackbar.showSnackbar(
-                                                if (on) "Detección automática activada" else "Detección automática desactivada",
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                        }
-                                        Unit
-                                    }
-                                    onThreeFingerTap = toggleGestures
-                                    onHoldSecondDoubleTap = toggleGestures
-                                    onHoldDoubleTap = {
-                                        store.update { it.copy(autoAlign = !it.autoAlign) }
-                                        val on = store.settings.value.autoAlign
-                                        scope.launch {
-                                            snackbar.currentSnackbarData?.dismiss()
-                                            snackbar.showSnackbar(
-                                                if (on) "Auto-alineado activado" else "Auto-alineado desactivado",
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                        }
-                                    }
-                                    onPenButtonClicks = ::penButtonClicks
-                                    onViewportChanged = { vm.zoomPercent = this.zoomPercent; vm.mathExplanation = null; vm.viewportTick++; pasteAt = null }
-                                    onLassoLongPress = { x, y, dx, dy -> pasteAt = Offset(x, y) to Offset(dx, dy) }
-                                    // Arrastrar y soltar una imagen desde otra app (pantalla dividida o ventana).
-                                    setOnDragListener { view, e ->
-                                        when (e.action) {
-                                            android.view.DragEvent.ACTION_DRAG_STARTED -> e.clipDescription?.hasMimeType("image/*") == true
-                                            android.view.DragEvent.ACTION_DROP -> {
-                                                val uri = e.clipData?.let { clip -> (0 until clip.itemCount).firstNotNullOfOrNull { clip.getItemAt(it).uri } }
-                                                val activity = view.context.findActivity()
-                                                if (uri == null || activity == null) false else {
-                                                    val grant = activity.requestDragAndDropPermissions(e)
-                                                    val resolver = activity.contentResolver
-                                                    vm.insertImageDirect(
-                                                        { resolver.openInputStream(uri) ?: error("No se pudo abrir la imagen") },
-                                                        darkPaper = paperColors.dark, at = vm.viewToDoc(e.x, e.y),
-                                                        onDone = { grant?.release() },
-                                                    )
-                                                    true
-                                                }
+                    val budget = TabletLayoutPolicy.decide(TabletLayoutPolicy.Input(
+                        availableWidthDp = maxWidth.value.toInt(),
+                        fontScale = LocalDensity.current.fontScale,
+                        sideToolbarWidthDp = if (dock == BarDock.LEFT || dock == BarDock.RIGHT) ToolbarPreferences.SIDE_WIDTH_DP else 0,
+                        pagesRequested = true,
+                        pagesPanelWidthDp = if (pagesOpen) TabletLayoutPolicy.DEFAULT_PAGES_PANEL_DP else 0,
+                        patternRailRequested = wide,
+                        patternRailWidthDp = if (railOpen) 232 else 40,
+                    ))
+                    val previewOpen = pagesOpen
+                    val fixedPages = budget.showFixedPages && previewOpen
+                    Row(Modifier.fillMaxSize()) {
+                        if (dock == BarDock.LEFT) sideToolbar()
+                        if (styled?.look?.barLayout == BarLayout.ISLANDS) EditorSideIsland(styled)
+                        if (fixedPages) {
+                            PagesPanel(vm, paper, onDelete = { deletePageAt = it }, onMinimize = { pagesOpen = false })
+                        }
+                        // Chat de revisión fijo a la izquierda de la hoja cuando entra; en teléfono va encima.
+                        if (vm.chatOpen && chatFixed) {
+                            chat(Modifier.width(chatWidthNow.dp).fillMaxHeight())
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight().barContainer(selectionMover).onSizeChanged { canvasSize = it.width to it.height; vm.viewSize = canvasSize }) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    InkCanvasView(ctx).apply {
+                                        viewport = vm.viewport
+                                        controller = vm.controller
+                                        onTwoFingerTap = vm::undo
+                                        val toggleGestures = {
+                                            store.update { it.copy(gesturesEnabled = !it.gesturesEnabled) }
+                                            val on = store.settings.value.gesturesEnabled
+                                            scope.launch {
+                                                snackbar.currentSnackbarData?.dismiss()
+                                                snackbar.showSnackbar(
+                                                    if (on) "Detección automática activada" else "Detección automática desactivada",
+                                                    duration = SnackbarDuration.Short,
+                                                )
                                             }
-                                            else -> true
+                                            Unit
                                         }
+                                        onThreeFingerTap = toggleGestures
+                                        onHoldSecondDoubleTap = toggleGestures
+                                        onHoldDoubleTap = {
+                                            store.update { it.copy(autoAlign = !it.autoAlign) }
+                                            val on = store.settings.value.autoAlign
+                                            scope.launch {
+                                                snackbar.currentSnackbarData?.dismiss()
+                                                snackbar.showSnackbar(
+                                                    if (on) "Auto-alineado activado" else "Auto-alineado desactivado",
+                                                    duration = SnackbarDuration.Short,
+                                                )
+                                            }
+                                        }
+                                        onPenButtonClicks = ::penButtonClicks
+                                        onViewportChanged = { vm.zoomPercent = this.zoomPercent; vm.mathExplanation = null; vm.viewportTick++; pasteAt = null }
+                                        onLassoLongPress = { x, y, dx, dy -> pasteAt = Offset(x, y) to Offset(dx, dy) }
+                                        // Arrastrar y soltar una imagen desde otra app (pantalla dividida o ventana).
+                                        setOnDragListener { view, e ->
+                                            when (e.action) {
+                                                android.view.DragEvent.ACTION_DRAG_STARTED -> e.clipDescription?.hasMimeType("image/*") == true
+                                                android.view.DragEvent.ACTION_DROP -> {
+                                                    val uri = e.clipData?.let { clip -> (0 until clip.itemCount).firstNotNullOfOrNull { clip.getItemAt(it).uri } }
+                                                    val activity = view.context.findActivity()
+                                                    if (uri == null || activity == null) false else {
+                                                        val grant = activity.requestDragAndDropPermissions(e)
+                                                        val resolver = activity.contentResolver
+                                                        vm.insertImageDirect(
+                                                            { resolver.openInputStream(uri) ?: error("No se pudo abrir la imagen") },
+                                                            darkPaper = paperColors.dark, at = vm.viewToDoc(e.x, e.y),
+                                                            onDone = { grant?.release() },
+                                                        )
+                                                        true
+                                                    }
+                                                }
+                                                else -> true
+                                            }
+                                        }
+                                        canvas.view = this
                                     }
-                                    canvas.view = this
-                                }
-                            },
-                            onRelease = { v -> if (canvas.view === v) canvas.view = null },
-                            update = { v ->
-                                vm.pageIndex // releer al cambiar de página
-                                vm.fitRequest // y al pedir "Ajustar a la página"
-                                v.controller = vm.controller
-                                if (v.viewport !== vm.viewport || !vm.viewport.isSet) v.viewport = vm.viewport
-                                v.paper = vm.paper
-                                v.fingerDraws = settings.fingerDraws
-                                v.showHoldIndicator = settings.showHoldIndicator
-                                v.hapticsEnabled = settings.haptics
-                                v.paperColors = paper
-                                v.accentColor = accent
-                                vm.rulerKind // al poner o quitar la regla
-                                v.invalidate()
-                            },
-                            modifier = Modifier.fillMaxSize().clipToBounds(),
-                        )
-                        vm.selectedShape?.let { shape ->
-                            ShapeInspector(vm, shape, Modifier.align(Alignment.BottomCenter).padding(16.dp))
-                        }
-                        vm.mathExplanation?.let { e ->
-                            MathBubble(e, vm.viewport, onDismiss = { vm.mathExplanation = null }, onWrite = { vm.writeExplanation(e) })
-                        }
-                        // De la IA queda solo el chat: la revisión con marcas sobre la hoja está apagada (AI_MARKS_ON_SHEET).
-                        if (AI_MARKS_ON_SHEET) {
-                            AiOverlay(vm, Modifier.align(Alignment.TopEnd))
-                            vm.aiNote?.takeIf { vm.aiVisible }?.let { note -> AiNoteBubble(vm, note) }
-                        }
-                        // Se muestra al levantar el lápiz, encima de donde quedó la punta.
-                        // Selección rápida al mantener el lápiz: no es de la IA, queda siempre.
-                        vm.ambiguous?.takeIf { !vm.isDrawing }?.let { amb ->
-                            LaunchedEffect(amb) { vm.ambiguousShown() }
-                            AmbiguityBubble(
-                                amb, vm.penOf(amb), vm.viewport, onChoose = vm::chooseAmbiguous,
-                                colorOf = { id -> io.trazo.core.settings.SymbolColors.colorFor(settings.symbolColors, id) },
-                            )
-                        }
-                        if (vm.hasSelection) {
-                            SelectionMenu(vm, onCustomColor = { colorTarget = ColorTarget.Selection })
-                            val selectionDock = settings.selectionDock
-                            SelectionPill(
-                                vm,
-                                onCustomColor = { colorTarget = ColorTarget.Selection },
-                                modifier = when (selectionDock) {
-                                    BarDock.BOTTOM -> Modifier.align(Alignment.BottomCenter).padding(16.dp)
-                                    BarDock.TOP -> Modifier.align(Alignment.TopCenter).padding(16.dp)
-                                    BarDock.LEFT -> Modifier.align(Alignment.CenterStart).padding(8.dp)
-                                    BarDock.RIGHT -> Modifier.align(Alignment.CenterEnd).padding(8.dp)
-                                    BarDock.FREE -> Modifier.freePlacement(selectionMover, settings.selectionFree)
                                 },
-                                dock = selectionDock,
-                                handle = { DragHandle(selectionMover) },
-                            )
-                        }
-                        DockPreview(selectionMover, showSquare = settings.selectionDock != BarDock.FREE)
-                        pasteAt?.let { (view, doc) ->
-                            PasteMenu(
-                                view, canPaste = vm.canPaste,
-                                onPaste = { pasteAt = null; vm.paste(doc.x, doc.y) },
-                                onDismiss = { pasteAt = null },
-                                canPasteImage = remember(view) { vm.canPasteImage },
-                                onPasteImage = { pasteAt = null; vm.pasteSystemImage(paper.dark, doc.x to doc.y) },
-                            )
-                        }
-                        wheelAt?.let { at ->
-                            ToolWheel(
-                                vm, settings, at,
-                                onColor = ::quickColor,
-                                onCustomColor = {
-                                    colorTarget = if (vm.editorTool == EditorTool.HIGHLIGHTER) ColorTarget.Highlighter else ColorTarget.Pen
+                                onRelease = { v -> if (canvas.view === v) canvas.view = null },
+                                update = { v ->
+                                    EditorProbe.hit("canvas")
+                                    vm.pageIndex // releer al cambiar de página
+                                    vm.fitRequest // y al pedir "Ajustar a la página"
+                                    v.controller = vm.controller
+                                    if (v.viewport !== vm.viewport || !vm.viewport.isSet) v.viewport = vm.viewport
+                                    v.paper = vm.paper
+                                    v.fingerDraws = settings.fingerDraws
+                                    v.showHoldIndicator = settings.showHoldIndicator
+                                    v.hapticsEnabled = settings.haptics
+                                    v.paperColors = paper
+                                    v.accentColor = accent
+                                    vm.rulerKind // al poner o quitar la regla
+                                    v.invalidate()
                                 },
-                                onDismiss = { wheelAt = null },
-                                // La ruleta tapa el lienzo: escucha ella misma el botón para cerrarse o cambiar.
-                                onPenButtonClicks = { n -> penButtonClicks(n, at.x, at.y) },
+                                modifier = Modifier.fillMaxSize().clipToBounds(),
                             )
+                            ShapeInspectorHost(vm, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+                            vm.mathExplanation?.let { e ->
+                                MathBubble(e, vm.viewport, onDismiss = { vm.mathExplanation = null }, onWrite = { vm.writeExplanation(e) })
+                            }
+                            // De la IA queda solo el chat: la revisión con marcas sobre la hoja está apagada (AI_MARKS_ON_SHEET).
+                            if (AI_MARKS_ON_SHEET) {
+                                AiOverlay(vm, Modifier.align(Alignment.TopEnd))
+                                vm.aiNote?.takeIf { vm.aiVisible }?.let { note -> AiNoteBubble(vm, note) }
+                            }
+                            // Se muestra al levantar el lápiz, encima de donde quedó la punta.
+                            // Selección rápida al mantener el lápiz: no es de la IA, queda siempre.
+                            AmbiguityHost(vm, settings.symbolColors)
+                            if (vm.hasSelection) {
+                                SelectionMenu(vm, onCustomColor = { colorTarget = ColorTarget.Selection })
+                                val selectionDock = settings.selectionDock
+                                SelectionPill(
+                                    vm,
+                                    onCustomColor = { colorTarget = ColorTarget.Selection },
+                                    modifier = when (selectionDock) {
+                                        BarDock.BOTTOM -> Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                                        BarDock.TOP -> Modifier.align(Alignment.TopCenter).padding(16.dp)
+                                        BarDock.LEFT -> Modifier.align(Alignment.CenterStart).padding(8.dp)
+                                        BarDock.RIGHT -> Modifier.align(Alignment.CenterEnd).padding(8.dp)
+                                        BarDock.FREE -> Modifier.freePlacement(selectionMover, settings.selectionFree)
+                                    },
+                                    dock = selectionDock,
+                                    handle = { DragHandle(selectionMover) },
+                                )
+                            }
+                            // Con algo elegido, abajo va su menú: la píldora le deja el lugar.
+                            styled?.look?.pill?.takeIf { !vm.hasSelection && vm.shapeSelected == null }?.let {
+                                SheetPill(styled, Modifier.align(it).padding(16.dp))
+                            }
+                            DockPreview(selectionMover, showSquare = settings.selectionDock != BarDock.FREE)
+                            pasteAt?.let { (view, doc) ->
+                                PasteMenu(
+                                    view, canPaste = vm.canPaste,
+                                    onPaste = { pasteAt = null; vm.paste(doc.x, doc.y) },
+                                    onDismiss = { pasteAt = null },
+                                    canPasteImage = remember(view) { vm.canPasteImage },
+                                    onPasteImage = { pasteAt = null; vm.pasteSystemImage(paper.dark, doc.x to doc.y) },
+                                )
+                            }
+                            wheelAt?.let { at ->
+                                ToolWheel(
+                                    vm, settings, at,
+                                    onColor = ::quickColor,
+                                    onCustomColor = {
+                                        colorTarget = if (vm.editorTool == EditorTool.HIGHLIGHTER) ColorTarget.Highlighter else ColorTarget.Pen
+                                    },
+                                    onDismiss = { wheelAt = null },
+                                    // La ruleta tapa el lienzo: escucha ella misma el botón para cerrarse o cambiar.
+                                    onPenButtonClicks = { n -> penButtonClicks(n, at.x, at.y) },
+                                )
+                            }
                         }
+                        if (budget.showPatternRail && railOpen) {
+                            PatternRail(
+                                patterns = enabledPatterns,
+                                onInsert = { vm.insertPattern(it, canvasSize.first, canvasSize.second) },
+                                onLibrary = onPatterns,
+                                onMinimize = { railOpen = false },
+                            )
+                        } else if (budget.showPatternRail) {
+                            PatternRailTab(onOpen = { railOpen = true })
+                        }
+                        if (dock == BarDock.RIGHT) sideToolbar()
                     }
-                    if (budget.showPatternRail && railOpen) {
-                        PatternRail(
-                            patterns = enabledPatterns,
-                            onInsert = { vm.insertPattern(it, canvasSize.first, canvasSize.second) },
-                            onLibrary = onPatterns,
-                            onMinimize = { railOpen = false },
-                        )
-                    } else if (budget.showPatternRail) {
-                        PatternRailTab(onOpen = { railOpen = true })
+                    if (vm.chatOpen && !chatFixed) {
+                        chat(Modifier.align(Alignment.TopStart).fillMaxHeight().width(chatWidthNow.dp))
                     }
-                    if (dock == BarDock.RIGHT) sideToolbar()
-                }
-                if (vm.chatOpen && !chatFixed) {
-                    chat(Modifier.align(Alignment.TopStart).fillMaxHeight().width(chatWidthNow.dp))
-                }
-                if (previewOpen && !fixedPages) {
-                    PagesPanel(vm, paper, onDelete = { deletePageAt = it },
-                        onMinimize = { pagesOpen = false },
-                        modifier = Modifier.align(Alignment.TopStart)
-                            .padding(start = if (dock == BarDock.LEFT) ToolbarPreferences.SIDE_WIDTH_DP.dp else 0.dp))
+                    if (previewOpen && !fixedPages) {
+                        PagesPanel(vm, paper, onDelete = { deletePageAt = it },
+                            onMinimize = { pagesOpen = false },
+                            modifier = Modifier.align(Alignment.TopStart)
+                                .padding(start = if (dock == BarDock.LEFT) ToolbarPreferences.SIDE_WIDTH_DP.dp else 0.dp))
+                    }
                 }
             }
         }
@@ -639,7 +665,7 @@ fun EditorScreen(
     }
 
     if (renaming) {
-        NameDialog("Renombrar cuaderno", notebook.name) { name ->
+        NameDialog("Renombrar cuaderno", title) { name ->
             renaming = false
             if (!name.isNullOrBlank()) vm.rename(name)
         }
@@ -676,8 +702,8 @@ fun EditorScreen(
             confirmButton = {
                 TextButton(onClick = {
                     exportAsk = null
-                    if (pdf) pdfLauncher.launch(if (exportClean) "${notebook.name} - entrega.pdf" else "${notebook.name}.pdf")
-                    else pngLauncher.launch("${notebook.name} - página ${vm.pageIndex + 1}.png")
+                    if (pdf) pdfLauncher.launch(if (exportClean) "$title - entrega.pdf" else "$title.pdf")
+                    else pngLauncher.launch("$title - página ${vm.pageIndex + 1}.png")
                 }) { Text("Exportar") }
             },
             dismissButton = { TextButton(onClick = { exportAsk = null }) { Text("Cancelar") } },
@@ -693,6 +719,23 @@ fun EditorScreen(
             dismissButton = { TextButton(onClick = { deletePageAt = null }) { Text("Cancelar") } },
         )
     }
+}
+
+@Composable
+private fun ShapeInspectorHost(vm: EditorViewModel, modifier: Modifier) {
+    val shape by remember(vm) { derivedStateOf { vm.selectedShape } }
+    shape?.let { ShapeInspector(vm, it, modifier) }
+}
+
+/** La burbuja espera a que se levante el lápiz; leerlo acá no recompone el resto. */
+@Composable
+private fun AmbiguityHost(vm: EditorViewModel, symbolColors: Map<String, Int>) {
+    val amb = vm.ambiguous?.takeIf { !vm.isDrawing } ?: return
+    LaunchedEffect(amb) { vm.ambiguousShown() }
+    AmbiguityBubble(
+        amb, vm.penOf(amb), vm.viewport, onChoose = vm::chooseAmbiguous,
+        colorOf = { id -> io.trazo.core.settings.SymbolColors.colorFor(symbolColors, id) },
+    )
 }
 
 /**
@@ -761,6 +804,7 @@ private fun TeachSheet(
 }
 
 /** Panel lateral de tablet: los patrones a mano para insertar con un toque. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PatternRail(
     patterns: List<InkPattern>,
@@ -770,11 +814,14 @@ private fun PatternRail(
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(232.dp).fillMaxHeight()) {
         Column(Modifier.padding(horizontal = 8.dp)) {
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onMinimize) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Minimizar patrones")
+            // Con letra grande «Biblioteca» baja de renglón en vez de partir «Patrones».
+            FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onMinimize) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Minimizar patrones")
+                    }
+                    SectionLabel("Patrones")
                 }
-                SectionLabel("Patrones", Modifier.weight(1f))
                 TextButton(onClick = onLibrary) { Text("Biblioteca") }
             }
             PatternPicker(patterns, onInsert, Modifier.weight(1f), minTile = 96.dp, showSections = false)

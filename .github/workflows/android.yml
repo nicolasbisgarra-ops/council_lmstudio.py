@@ -33,6 +33,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('scripts/ci-robolectric.sh') }}
+      - name: Android para las pruebas de pantalla
+        run: scripts/ci-robolectric.sh
       # Las pruebas JVM se ejecutan siempre de nuevo (--rerun): sin eso Gradle restauraba sus
       # resultados de la caché y el run no demostraba haberlas corrido.
       - name: Pruebas JVM del motor + pruebas unitarias de la app (ejecución fresca)
@@ -40,7 +46,7 @@ jobs:
           mkdir -p output
           set -o pipefail
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          ./gradlew --console=plain --stacktrace \
+          ./gradlew --console=plain --stacktrace -Ptrazo.abis=arm64-v8a,x86_64 \
             :core:test --rerun :ai:test --rerun :app:testDebugUnitTest --rerun 2>&1 | tee jvm-tests.log
           {
             echo "source_sha=$GITHUB_SHA"
@@ -53,9 +59,11 @@ jobs:
           if grep -qE '^> Task :(core:test|ai:test|app:testDebugUnitTest) (FROM-CACHE|UP-TO-DATE)' jvm-tests.log; then
             echo "Las pruebas JVM no se ejecutaron en este run" >&2; exit 1
           fi
+      # El emulador de CI es x86_64: esta APK lleva las dos ABIs. La que se instala en el teléfono (sin
+      # -Ptrazo.abis) lleva solo arm64-v8a.
       - name: APK
         run: >
-          ./gradlew --console=plain --stacktrace
+          ./gradlew --console=plain --stacktrace -Ptrazo.abis=arm64-v8a,x86_64
           :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Evidencias del motor (render JVM rotulado)
         if: always()
@@ -92,9 +100,48 @@ jobs:
             app/build/reports/tests/
             app/build/test-results/
 
+  # La APK para usar: Android compila de verdad el código de una app que no es de depuración, y todo va bastante más
+  # rápido que en la de pruebas. Se arma a la par de la otra y solo para arm64: pesa la mitad.
+  liviana:
+    name: APK liviana
+    runs-on: ubuntu-latest
+    concurrency:
+      group: android-liviana-${{ github.ref }}
+      cancel-in-progress: false
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar
+        run: |
+          ./gradlew --console=plain --stacktrace :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk Trazo.apk
+          ls -la Trazo.apk && sha256sum Trazo.apk
+      - name: Auditar la APK
+        run: |
+          python3 -I scripts/ci-abi-audit.py --require-abi arm64-v8a --require-library "$TRAZO_NATIVE_REQUIRED_LIB" Trazo.apk
+          # La lista de lo que Android deja compilado de antemano tiene que ir adentro.
+          unzip -l Trazo.apk | grep 'assets/dexopt/baseline.prof'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trazo-liviana-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Trazo.apk
+          if-no-files-found: error
+      # La misma, suelta: en el teléfono se baja y se instala sin descomprimir nada.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: Trazo.apk
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
   emulator:
     name: Emulador (${{ matrix.fase }})
-    needs: build
+    needs: [build, liviana]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -110,12 +157,19 @@ jobs:
             gpu: swiftshader_indirect
           - fase: interfaz
             gpu: guest
+          - fase: liviana
+            gpu: swiftshader_indirect
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: trazo-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifact
+      - uses: actions/download-artifact@v4
+        if: ${{ matrix.fase == 'liviana' }}
+        with:
+          name: trazo-liviana-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifact/output
       # Cada fase escribe en un directorio vacío propio: el artifact lleva solo lo de esta fase y
       # de este run, con la procedencia de la compilación que probó.
       - name: Comprobar procedencia

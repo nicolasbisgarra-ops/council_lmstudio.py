@@ -36,6 +36,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +68,8 @@ fun PagesPanel(
     modifier: Modifier = Modifier,
 ) {
     val count = vm.pageCount
+    // Solo el orden: la tinta que cambia en cada trazo no recompone la lista.
+    val ids by remember(vm) { derivedStateOf { vm.notebook?.slots?.map { it.id }.orEmpty() } }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = vm.pageIndex)
     var orderDirty by remember(vm) { mutableStateOf(false) }
     val reorder = rememberReorderableState(list) { from, to ->
@@ -92,13 +97,13 @@ fun PagesPanel(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                itemsIndexed(vm.notebook?.slots.orEmpty(), key = { _, s -> s.id }) { i, slot ->
-                    ReorderableItem(reorder, slot.id) { _ ->
+                itemsIndexed(ids, key = { _, id -> id }) { i, id ->
+                    ReorderableItem(reorder, id) { _ ->
                         PageItem(
                             vm, i, colors,
                             current = i == vm.pageIndex,
                             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow),
-                            handle = Modifier.dragHandle(reorder, slot.id),
+                            handle = Modifier.dragHandle(reorder, id),
                             onOpen = { vm.goToPage(i) },
                             onDelete = { onDelete(i) },
                         )
@@ -121,12 +126,13 @@ private fun PageItem(
     onDelete: () -> Unit,
 ) {
     val widthPx = with(LocalDensity.current) { 160.dp.roundToPx() }
-    val key = vm.thumbKey(index)
     var thumb by remember { mutableStateOf<ImageBitmap?>(vm.cachedThumb(index)) }
-    LaunchedEffect(key, colors, index) {
-        // La página abierta se redibuja cuando dejás de escribir un momento.
-        if (vm.cachedThumb(index) == null && index == vm.pageIndex) kotlinx.coroutines.delay(400)
-        thumb = vm.thumbnail(index, widthPx, colors)
+    LaunchedEffect(colors, index) {
+        snapshotFlow { vm.thumbKey(index) }.collectLatest {
+            // La página abierta se redibuja cuando dejás de escribir un momento.
+            if (vm.cachedThumb(index) == null && index == vm.pageIndex) kotlinx.coroutines.delay(400)
+            thumb = vm.thumbnail(index, widthPx, colors)
+        }
     }
     var menu by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
@@ -150,7 +156,7 @@ private fun PageItem(
                 Surface(shape = RoundedCornerShape(50), color = scheme.surfaceContainerHighest.copy(alpha = 0.85f)) {
                     ToolButton(Icons.Filled.MoreVert, "Opciones de la página ${index + 1}", onClick = { menu = true }, size = 30.dp)
                 }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                DropdownMenu(menu, onDismissRequest = { menu = false }, shape = LocalUiStyle.current.menuShape) {
                     DropdownMenuItem(
                         text = { Text("Duplicar") },
                         leadingIcon = { Icon(TrazoIcons.Duplicate, null) },

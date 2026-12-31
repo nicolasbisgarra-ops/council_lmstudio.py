@@ -10,7 +10,8 @@ class LocalModelStoreTest {
     @Test fun acceptsOnlySupportedModelContainers() {
         assertEquals("task", localModelExtension("gemma.task"))
         assertEquals("task", localModelExtension("GEMMA.TASK"))
-        assertNull(localModelExtension("gemma.litertlm"))
+        assertEquals("litertlm", localModelExtension("gemma.litertlm"))
+        assertNull(localModelExtension("gemma.litert"))
         assertEquals("gguf", localModelExtension("model.gguf"))
         assertEquals("mmproj", localModelExtension("mmproj-model-f16.gguf.mmproj"))
         assertNull(localModelExtension("model.bin"))
@@ -23,6 +24,8 @@ class LocalModelStoreTest {
         assertTrue(hasValidModelHeader("task", byteArrayOf(0x50, 0x4b, 0x03, 0x04)))
         assertTrue(hasValidModelHeader("task", byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x54, 0x46, 0x4c, 0x33)))
         assertFalse(hasValidModelHeader("gguf", byteArrayOf(1)))
+        assertTrue(hasValidModelHeader("litertlm", "LITERTLM".toByteArray() + byteArrayOf(1, 0, 0, 0)))
+        assertFalse(hasValidModelHeader("litertlm", byteArrayOf(0x50, 0x4b, 0x03, 0x04)))
     }
 
     @Test fun importedNamesCannotEscapeThePrivateModelDirectory() {

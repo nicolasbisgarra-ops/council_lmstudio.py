@@ -2,6 +2,7 @@ package io.trazo.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
@@ -28,13 +29,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,13 +82,13 @@ internal fun AiSettingsPage() {
     val ai by store.settings.collectAsState()
     var editing by remember { mutableStateOf<AiProfile?>(null) }
     var deleting by remember { mutableStateOf<AiProfile?>(null) }
-    var localModels by remember { mutableStateOf(false) }
+    var localModels by rememberSaveable { mutableStateOf(false) }
     if (localModels) {
         LocalModelsScreen(onBack = { localModels = false }, onUse = { model ->
             val existing = store.settings.value.profiles.firstOrNull { it.provider == AiProvider.ON_DEVICE && it.model == model.id }
             val profile = existing ?: store.newProfile(AiProvider.ON_DEVICE).copy(
                 name = model.modelFile.nameWithoutExtension.substringBeforeLast('-'), model = model.id,
-                localTextOnly = model.modelFile.extension.equals("task", true),
+                localTextOnly = model.modelFile.extension.lowercase() in setOf("task", "litertlm"),
             )
             store.save(profile)
             store.select(profile.id)
@@ -123,7 +123,7 @@ internal fun AiSettingsPage() {
         )
     }
     PrefCard("Modelos") {
-        OutlinedButton(onClick = { localModels = true }) { Text("Modelos en la tableta · Importar y usar") }
+        StyledButton(kind = ButtonKind.OUTLINED, onClick = { localModels = true }) { Text("Modelos en la tableta · Importar y usar") }
         if (ai.profiles.isEmpty()) {
             AiHint("Todavía no hay ningún modelo. Agregá uno con tu clave de API, con tu cuenta (ChatGPT, Google) o un servidor de tu red (LM Studio, Ollama).")
         }
@@ -150,7 +150,7 @@ internal fun AiSettingsPage() {
         }
         var choosing by remember { mutableStateOf(false) }
         Box {
-            OutlinedButton(onClick = { choosing = true }) {
+            StyledButton(kind = ButtonKind.OUTLINED, onClick = { choosing = true }) {
                 Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Agregar modelo")
@@ -231,9 +231,9 @@ private fun AiSendLog() {
                 }
             }
         }
-        if (!all && log.size > shown.size) TextButton(onClick = { all = true }) { Text("Ver todo (${log.size})") }
+        if (!all && log.size > shown.size) StyledButton(kind = ButtonKind.TEXT, onClick = { all = true }) { Text("Ver todo (${log.size})") }
         if (pending > 0) AiHint(if (pending == 1) "1 revisión pendiente, sin envío automático." else "$pending revisiones pendientes, sin envío automático.")
-        if (log.isNotEmpty()) OutlinedButton(onClick = journal::clearLog) { Text("Borrar registro") }
+        if (log.isNotEmpty()) StyledButton(kind = ButtonKind.OUTLINED, onClick = journal::clearLog) { Text("Borrar registro") }
         AiHint("Solo se guarda este resumen; la imagen y el texto enviados no quedan en el equipo.")
     }
 }
@@ -380,7 +380,7 @@ private fun AiProfileEditor(store: AiStore, initial: AiProfile, isNew: Boolean, 
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = fetch != Remote.Busy, onClick = {
+            StyledButton(kind = ButtonKind.OUTLINED, enabled = fetch != Remote.Busy, onClick = {
                 val draft = p
                 fetch = Remote.Busy
                 scope.launch {
@@ -411,7 +411,7 @@ private fun AiProfileEditor(store: AiStore, initial: AiProfile, isNew: Boolean, 
                     )
                 }
             }) { Text(if (fetch == Remote.Busy) "Buscando…" else if (p.model.isBlank()) "Obtener modelos" else "Consultar esfuerzos") }
-            OutlinedButton(enabled = test != Remote.Busy && p.model.isNotBlank(), onClick = {
+            StyledButton(kind = ButtonKind.OUTLINED, enabled = test != Remote.Busy && p.model.isNotBlank(), onClick = {
                 val draft = p
                 call({ test = it }) {
                     val r = client.testConnection(draft, credentialFor(draft))
@@ -463,7 +463,7 @@ private fun AiProfileEditor(store: AiStore, initial: AiProfile, isNew: Boolean, 
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AiHint(if (p.instructions == DEFAULT_INSTRUCTIONS) "Son las instrucciones de fábrica." else "Instrucciones propias.")
-                TextButton(enabled = p.instructions != DEFAULT_INSTRUCTIONS, onClick = { p = p.copy(instructions = DEFAULT_INSTRUCTIONS) }) {
+                StyledButton(kind = ButtonKind.TEXT, enabled = p.instructions != DEFAULT_INSTRUCTIONS, onClick = { p = p.copy(instructions = DEFAULT_INSTRUCTIONS) }) {
                     Text("Restaurar")
                 }
             }
@@ -471,13 +471,16 @@ private fun AiProfileEditor(store: AiStore, initial: AiProfile, isNew: Boolean, 
         }
     }
 
+    val cancel = {
+        // Una sesión iniciada en un perfil que no se guardó no debe quedar suelta.
+        if (isNew) store.setKey(p.id, "")
+        onDone()
+    }
+    // El volver del sistema cierra solo el editor, no toda la sección.
+    BackHandler(onBack = cancel)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-        TextButton(onClick = {
-            // Una sesión iniciada en un perfil que no se guardó no debe quedar suelta.
-            if (isNew) store.setKey(p.id, "")
-            onDone()
-        }) { Text("Cancelar") }
-        Button(enabled = p.name.isNotBlank() && p.canSaveReasoningEffort(), onClick = {
+        StyledButton(kind = ButtonKind.TEXT, onClick = cancel) { Text("Cancelar") }
+        StyledButton(enabled = p.name.isNotBlank() && p.canSaveReasoningEffort(), onClick = {
             store.save(p.copy(name = p.name.trim()))
             // La sesión ya quedó guardada al iniciarla; la clave escrita es solo para los demás proveedores.
             if (!p.provider.signIn) store.setKey(p.id, key)
@@ -645,12 +648,12 @@ private fun SignInSection(
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (session == null) {
-            Button(enabled = login != Remote.Busy && (p.provider != AiProvider.GEMINI_GOOGLE || p.oauthClientId.isNotBlank()), onClick = onSignIn) {
+            StyledButton(enabled = login != Remote.Busy && (p.provider != AiProvider.GEMINI_GOOGLE || p.oauthClientId.isNotBlank()), onClick = onSignIn) {
                 Text(if (login == Remote.Busy) "Esperando al navegador…" else "Iniciar sesión")
             }
         } else {
             AiHint("Sesión iniciada" + (session.email?.let { " como $it" } ?: "") + ".")
-            OutlinedButton(onClick = onSignOut) { Text("Cerrar sesión") }
+            StyledButton(kind = ButtonKind.OUTLINED, onClick = onSignOut) { Text("Cerrar sesión") }
         }
     }
     if (login == Remote.Busy) AiHint("Se abrió el navegador: iniciá sesión ahí y volvé a Trazo.")
@@ -702,12 +705,12 @@ internal fun AiQuickMenu(
                     }
                 }
                 if (onReview != null) {
-                    Button(enabled = ai.current != null && !reviewing, onClick = onReview, modifier = Modifier.fillMaxWidth()) {
+                    StyledButton(enabled = ai.current != null && !reviewing, onClick = onReview, modifier = Modifier.fillMaxWidth()) {
                         Text(if (reviewing) "Revisando…" else "Revisar página")
                     }
                 }
                 if (onChat != null) {
-                    Button(enabled = ai.current != null, onClick = onChat, modifier = Modifier.fillMaxWidth()) {
+                    StyledButton(enabled = ai.current != null, onClick = onChat, modifier = Modifier.fillMaxWidth()) {
                         Text("Abrir el chat")
                     }
                     AiHint("En el chat elegís cómo contesta: corregir tu resolución, resolver y después corregir, solo resolver o solo dar pistas.")

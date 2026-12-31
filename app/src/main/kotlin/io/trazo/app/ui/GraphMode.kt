@@ -1,6 +1,19 @@
 package io.trazo.app.ui
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,7 +40,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,11 +82,45 @@ private val GRAPH_COLORS = listOf(
 /** Ventana visible del plano: centro y unidades por píxel en cada eje. */
 private data class GraphView(val cx: Double, val cy: Double, val ux: Double, val uy: Double)
 
+/** Desde este ancho los controles van al lado de la gráfica y no debajo. */
+private const val TWO_PANE_DP = 720
+
+/** Quietud antes de recalcular los puntos notables: moviendo la gráfica no se buscan. */
+private const val NOTABLE_DELAY_MS = 80L
+
+/**
+ * Curvas ya muestreadas, en coordenadas del plano: al moverse o acercarse solo cambia la transformación
+ * del dibujo, sin evaluar las funciones en cada cuadro.
+ */
+private class GraphCurve(val color: Color, val segments: List<FloatArray>)
+
+/** Muestrea lo visible y media pantalla a cada lado (margen para arrastrar mientras se recalcula). */
+private fun sampleCurves(v: GraphView, size: IntSize, fns: List<Pair<Color, FunctionPlot.Fn>>): List<GraphCurve> {
+    val w = size.width * v.ux
+    val h = size.height * v.uy
+    val samples = (size.width / 1.5f).toInt().coerceIn(200, 4000) * 2
+    return fns.map { (color, fn) ->
+        GraphCurve(color, FunctionPlot.sample(fn, v.cx - w, v.cx + w, samples, v.cy - h / 2, v.cy + h / 2))
+    }
+}
+
+/** Puntos notables de lo visible; [fns] lleva el índice de cada función escrita (para el color). */
+private fun visibleNotables(v: GraphView, size: IntSize, fns: List<Pair<Int, FunctionPlot.Fn>>): List<FunctionPlot.Notable> {
+    val a = v.cx - size.width / 2.0 * v.ux
+    val b = v.cx + size.width / 2.0 * v.ux
+    val yLo = v.cy - size.height / 2.0 * v.uy
+    val yHi = v.cy + size.height / 2.0 * v.uy
+    return FunctionPlot.notablePoints(fns.map { it.second }, a, b)
+        .filter { it.y in yLo..yHi }
+        .map { it.copy(fn = fns[it.fn].first, other = if (it.other >= 0) fns[it.other].first else -1) }
+}
+
 /**
  * Modo gráfica: una lista de funciones de x (se pueden agregar y quitar) dibujadas juntas sobre unos ejes
  * con grilla. Se mueve arrastrando, se acerca con dos dedos y «Ajustar» busca un alto que muestre todas.
  * «Poner en la hoja» inserta la gráfica como imagen debajo de la tinta.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GraphDialog(vm: EditorViewModel, darkPaper: Boolean, onDismiss: () -> Unit) {
     val saved = rememberSaveable { arrayListOf("x^2 - 2", "sin(x)") }
@@ -83,30 +129,47 @@ fun GraphDialog(vm: EditorViewModel, darkPaper: Boolean, onDismiss: () -> Unit) 
     var view by remember { mutableStateOf<GraphView?>(null) }
     // Deslizadores: una letra libre («a·x² + b») es un parámetro que se mueve entre -10 y 10.
     val params = remember { mutableStateMapOf<String, Float>() }
-    val names = texts.flatMap { FunctionPlot.parameters(it) }.distinct()
-    val values = names.associateWith { (params[it] ?: 1f).toDouble() }
-    val compiled = texts.map { FunctionPlot.compile(it, values) }
-    val fns = compiled.mapIndexedNotNull { i, c -> (c as? FunctionPlot.Compiled.Ok)?.let { i to it.fn } }
+    val names by remember { derivedStateOf { texts.flatMap { FunctionPlot.parameters(it) }.distinct() } }
+    // Se compila al cambiar un texto o un parámetro, no en cada cuadro.
+    val compiled by remember {
+        derivedStateOf {
+            val values = names.associateWith { (params[it] ?: 1f).toDouble() }
+            texts.map { FunctionPlot.compile(it, values) }
+        }
+    }
+    val fns by remember {
+        derivedStateOf { compiled.mapIndexedNotNull { i, c -> (c as? FunctionPlot.Compiled.Ok)?.let { i to it.fn } } }
+    }
     var showPoints by rememberSaveable { mutableStateOf(true) }
     var picked by remember { mutableStateOf<FunctionPlot.Notable?>(null) }
-    val notable = view?.takeIf { showPoints && size.width > 0 }?.let { v ->
-        val a = v.cx - size.width / 2.0 * v.ux
-        val b = v.cx + size.width / 2.0 * v.ux
-        val yLo = v.cy - size.height / 2.0 * v.uy
-        val yHi = v.cy + size.height / 2.0 * v.uy
-        // El índice de la lista compilada → el de la función escrita (para el color).
-        FunctionPlot.notablePoints(fns.map { it.second }, a, b)
-            .filter { it.y in yLo..yHi }
-            .map { it.copy(fn = fns[it.fn].first, other = if (it.other >= 0) fns[it.other].first else -1) }
-    }.orEmpty()
+    var curves by remember { mutableStateOf<List<GraphCurve>>(emptyList()) }
+    var notable by remember { mutableStateOf<List<FunctionPlot.Notable>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { Triple(view, size, fns) }.conflate().collect { (v, sz, f) ->
+            if (v == null || sz.width <= 0) return@collect
+            curves = withContext(Dispatchers.Default) {
+                sampleCurves(v, sz, f.map { (i, fn) -> GRAPH_COLORS[i % GRAPH_COLORS.size] to fn })
+            }
+        }
+    }
+    LaunchedEffect(showPoints, fns) {
+        // Los puntos de las funciones anteriores ya no valen.
+        notable = emptyList()
+        picked = null
+        if (!showPoints) return@LaunchedEffect
+        snapshotFlow { view to size }.collectLatest { (v, sz) ->
+            if (v == null || sz.width <= 0) return@collectLatest
+            delay(NOTABLE_DELAY_MS)
+            notable = withContext(Dispatchers.Default) { visibleNotables(v, sz, fns) }
+        }
+    }
 
     fun sync() { saved.clear(); saved.addAll(texts) }
     fun fit() {
         if (size.width <= 0 || size.height <= 0) return
         val ux = 20.0 / size.width
-        val a = -10.0
-        val b = 10.0
-        val (lo, hi) = FunctionPlot.fitY(fns.map { it.second }, a, b)
+        val (lo, hi) = FunctionPlot.fitY(fns.map { it.second }, -10.0, 10.0)
         val uy = (hi - lo) / size.height
         // Si las escalas se parecen, se usa la misma: los círculos se ven redondos.
         val same = abs(uy / ux - 1) < 0.6
@@ -115,114 +178,120 @@ fun GraphDialog(vm: EditorViewModel, darkPaper: Boolean, onDismiss: () -> Unit) 
     LaunchedEffect(size) { if (view == null && size.width > 0) fit() }
     val density = LocalDensity.current.density
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().padding(12.dp), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Gráfica", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { showPoints = !showPoints; picked = null }) {
-                        Text(if (showPoints) "Ocultar puntos" else "Puntos notables")
-                    }
-                    TextButton(onClick = ::fit) { Text("Ajustar") }
-                    TextButton(enabled = fns.isNotEmpty() && size.width > 0, onClick = {
-                        val v = view ?: return@TextButton
-                        val png = renderPng(size, density, v, fns.map { (i, f) -> GRAPH_COLORS[i % GRAPH_COLORS.size] to f }, darkPaper)
-                        vm.insertImageDirect({ ByteArrayInputStream(png) }, darkPaper)
-                        onDismiss()
-                    }) { Text("Poner en la hoja") }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Cerrar") }
-                }
-                Box(
-                    Modifier.fillMaxWidth().weight(1f).clipToBounds()
-                        .background(if (darkPaper) Color(0xFF15171A) else Color.White)
-                        .onSizeChanged { size = it }
-                        .pointerInput(Unit) {
-                            detectTransformGestures { centroid, pan, zoom, _ ->
-                                val v = view ?: return@detectTransformGestures
-                                val z = zoom.toDouble().coerceIn(0.5, 2.0)
-                                // El punto bajo los dedos queda fijo al acercar.
-                                val px = v.cx + (centroid.x - size.width / 2.0) * v.ux
-                                val py = v.cy - (centroid.y - size.height / 2.0) * v.uy
-                                val ux = (v.ux / z).coerceIn(1e-7, 1e5)
-                                val uy = (v.uy / z).coerceIn(1e-7, 1e5)
-                                view = GraphView(
-                                    px - (centroid.x - size.width / 2.0) * ux - pan.x * ux,
-                                    py + (centroid.y - size.height / 2.0) * uy + pan.y * uy,
-                                    ux, uy,
-                                )
-                            }
-                        }
-                        .pointerInput(texts.joinToString("\n"), notable, view) {
-                            detectTapGestures(onDoubleTap = { fit() }, onTap = { o ->
-                                val v = view ?: return@detectTapGestures
-                                val a = v.cx - size.width / 2.0 * v.ux
-                                val yHi = v.cy + size.height / 2.0 * v.uy
-                                // El punto notable más cercano al toque, si está a menos de 28 dp.
-                                val hit = notable.minByOrNull { n ->
-                                    val dx = (n.x - a) / v.ux - o.x
-                                    val dy = (yHi - n.y) / v.uy - o.y
-                                    dx * dx + dy * dy
-                                }?.takeIf { n ->
-                                    val dx = (n.x - a) / v.ux - o.x
-                                    val dy = (yHi - n.y) / v.uy - o.y
-                                    dx * dx + dy * dy <= (28 * density) * (28 * density)
-                                }
-                                picked = if (hit == picked) null else hit
-                            })
-                        },
-                ) {
-                    val v = view
-                    if (v != null) {
-                        Canvas(Modifier.fillMaxSize()) {
-                            drawGraph(v, fns.map { (i, f) -> GRAPH_COLORS[i % GRAPH_COLORS.size] to f }, darkPaper)
-                            drawNotable(v, notable, picked, darkPaper)
-                        }
-                    }
-                }
-                for (name in names) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        val value = params[name] ?: 1f
-                        Text("$name = ${fmt(value.toDouble())}", fontFamily = FontFamily.Monospace, modifier = Modifier.width(110.dp))
-                        Slider(
-                            value = value,
-                            onValueChange = { params[name] = Math.round(it * 10) / 10f; picked = null },
-                            valueRange = -10f..10f,
-                            modifier = Modifier.weight(1f),
+    val plot: @Composable (Modifier) -> Unit = { modifier ->
+        Box(
+            modifier.clipToBounds()
+                .background(if (darkPaper) Color(0xFF15171A) else Color.White)
+                .onSizeChanged { size = it }
+                .pointerInput(Unit) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val v = view ?: return@detectTransformGestures
+                        val z = zoom.toDouble().coerceIn(0.5, 2.0)
+                        // El punto bajo los dedos queda fijo al acercar.
+                        val px = v.cx + (centroid.x - size.width / 2.0) * v.ux
+                        val py = v.cy - (centroid.y - size.height / 2.0) * v.uy
+                        val ux = (v.ux / z).coerceIn(1e-7, 1e5)
+                        val uy = (v.uy / z).coerceIn(1e-7, 1e5)
+                        view = GraphView(
+                            px - (centroid.x - size.width / 2.0) * ux - pan.x * ux,
+                            py + (centroid.y - size.height / 2.0) * uy + pan.y * uy,
+                            ux, uy,
                         )
                     }
                 }
-                LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    itemsIndexed(texts) { i, t ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(14.dp).background(GRAPH_COLORS[i % GRAPH_COLORS.size], CircleShape))
-                            val err = (compiled.getOrNull(i) as? FunctionPlot.Compiled.Error)?.message
-                            OutlinedTextField(
-                                value = t,
-                                onValueChange = { texts[i] = it; sync() },
-                                singleLine = true,
-                                label = { Text("y =") },
-                                isError = err != null && t.isNotBlank(),
-                                supportingText = if (err != null && t.isNotBlank()) {
-                                    { Text(err) }
-                                } else null,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                                modifier = Modifier.weight(1f).padding(start = 8.dp),
-                            )
-                            IconButton(onClick = { texts.removeAt(i); sync() }) { Icon(Icons.Filled.Close, "Quitar") }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { fit() }, onTap = { o ->
+                        val v = view ?: return@detectTapGestures
+                        val a = v.cx - size.width / 2.0 * v.ux
+                        val yHi = v.cy + size.height / 2.0 * v.uy
+                        fun distance(n: FunctionPlot.Notable): Double {
+                            val dx = (n.x - a) / v.ux - o.x
+                            val dy = (yHi - n.y) / v.uy - o.y
+                            return dx * dx + dy * dy
                         }
+                        // El punto notable más cercano al toque, si está a menos de 28 dp.
+                        val hit = notable.minByOrNull(::distance)?.takeIf { distance(it) <= (28 * density) * (28 * density) }
+                        picked = if (hit == picked) null else hit
+                    })
+                },
+        ) {
+            val path = remember { Path() }
+            // La vista se lee recién al dibujar: arrastrar no recompone el diálogo.
+            Canvas(Modifier.fillMaxSize()) {
+                val v = view ?: return@Canvas
+                drawGraph(v, curves, darkPaper, path)
+                drawNotable(v, notable, picked, darkPaper)
+            }
+        }
+    }
+    val controls: @Composable (Modifier) -> Unit = { modifier ->
+        LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(names, key = { "p:$it" }) { name ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    val value = params[name] ?: 1f
+                    Text("$name = ${fmt(value.toDouble())}", fontFamily = FontFamily.Monospace, modifier = Modifier.width(96.dp))
+                    Slider(
+                        value = value,
+                        onValueChange = { params[name] = Math.round(it * 10) / 10f },
+                        valueRange = -10f..10f,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            itemsIndexed(texts) { i, t ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(14.dp).background(GRAPH_COLORS[i % GRAPH_COLORS.size], CircleShape))
+                    val err = (compiled.getOrNull(i) as? FunctionPlot.Compiled.Error)?.message
+                    OutlinedTextField(
+                        value = t,
+                        onValueChange = { texts[i] = it; sync() },
+                        singleLine = true,
+                        label = { Text("y =") },
+                        isError = err != null && t.isNotBlank(),
+                        supportingText = if (err != null && t.isNotBlank()) {
+                            { Text(err) }
+                        } else null,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                    IconButton(onClick = { texts.removeAt(i); sync() }) { Icon(Icons.Filled.Close, "Quitar") }
+                }
+            }
+            item {
+                StyledButton(onClick = { texts += ""; sync() }, enabled = texts.size < 8, kind = ButtonKind.TEXT) {
+                    Icon(Icons.Filled.Add, null, Modifier.padding(end = 6.dp)); Text("Agregar función")
+                }
+                Text(
+                    "Ej.: 2x^2 - 3, sin x, e^-x, |x|, a·x + b (con deslizadores). Toque un punto para ver sus coordenadas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().padding(12.dp), shape = MaterialTheme.shapes.large) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+                val wide = maxWidth >= TWO_PANE_DP.dp
+                val height = maxHeight
+                Column(Modifier.fillMaxSize()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Gráfica", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        if (wide) GraphActions(showPoints, onPoints = { showPoints = !showPoints }, onFit = ::fit, vm, size, view, curves, darkPaper, onDismiss)
+                        IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Cerrar") }
                     }
-                    item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(enabled = texts.size < 8, onClick = { texts += ""; sync() }) {
-                                Icon(Icons.Filled.Add, null, Modifier.padding(end = 6.dp)); Text("Agregar función")
-                            }
-                            Text(
-                                "Ej.: 2x^2 - 3, sin x, e^-x, |x|, a·x + b (con deslizadores). Toque un punto para ver sus coordenadas.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(360.dp),
-                            )
+                    if (!wide) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GraphActions(showPoints, onPoints = { showPoints = !showPoints }, onFit = ::fit, vm, size, view, curves, darkPaper, onDismiss)
+                    }
+                    if (wide) {
+                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            controls(Modifier.width(320.dp).fillMaxHeight())
+                            plot(Modifier.weight(1f).fillMaxHeight())
                         }
+                    } else {
+                        plot(Modifier.fillMaxWidth().weight(1f))
+                        controls(Modifier.fillMaxWidth().heightIn(max = height * 0.4f).padding(top = 8.dp))
                     }
                 }
             }
@@ -230,7 +299,30 @@ fun GraphDialog(vm: EditorViewModel, darkPaper: Boolean, onDismiss: () -> Unit) 
     }
 }
 
-private fun DrawScope.drawGraph(v: GraphView, fns: List<Pair<Color, FunctionPlot.Fn>>, dark: Boolean) {
+@Composable
+private fun GraphActions(
+    showPoints: Boolean,
+    onPoints: () -> Unit,
+    onFit: () -> Unit,
+    vm: EditorViewModel,
+    size: IntSize,
+    view: GraphView?,
+    curves: List<GraphCurve>,
+    darkPaper: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current.density
+    StyledButton(onClick = onPoints, kind = ButtonKind.TEXT) { Text(if (showPoints) "Ocultar puntos" else "Puntos notables") }
+    StyledButton(onClick = onFit, kind = ButtonKind.TEXT) { Text("Ajustar") }
+    StyledButton(onClick = {
+        val v = view ?: return@StyledButton
+        val png = renderPng(size, density, v, curves, darkPaper)
+        vm.insertImageDirect({ ByteArrayInputStream(png) }, darkPaper)
+        onDismiss()
+    }, enabled = curves.isNotEmpty() && size.width > 0, kind = ButtonKind.TEXT) { Text("Poner en la hoja") }
+}
+
+private fun DrawScope.drawGraph(v: GraphView, curves: List<GraphCurve>, dark: Boolean, path: Path) {
     val w = size.width.toDouble()
     val h = size.height.toDouble()
     val a = v.cx - w / 2 * v.ux
@@ -258,11 +350,10 @@ private fun DrawScope.drawGraph(v: GraphView, fns: List<Pair<Color, FunctionPlot
     val nc = drawContext.canvas.nativeCanvas
     for (x in xs) if (x != 0.0) nc.drawText(fmt(x), sx(x) + 3f, (y0 + paint.textSize + 2f).coerceAtMost(size.height - 4f), paint)
     for (y in ys) if (y != 0.0) nc.drawText(fmt(y), (x0 + 4f).coerceAtMost(size.width - 60f), sy(y) - 3f, paint)
-    val samples = (size.width / 1.5f).toInt().coerceIn(200, 4000)
     val stroke = Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
-    for ((color, fn) in fns) {
-        val path = Path()
-        for (seg in FunctionPlot.sample(fn, a, b, samples, yLo, yHi)) {
+    for (curve in curves) {
+        path.rewind()
+        for (seg in curve.segments) {
             var k = 0
             while (k < seg.size) {
                 val px = sx(seg[k].toDouble())
@@ -271,7 +362,7 @@ private fun DrawScope.drawGraph(v: GraphView, fns: List<Pair<Color, FunctionPlot
                 k += 2
             }
         }
-        drawPath(path, color, style = stroke)
+        drawPath(path, curve.color, style = stroke)
     }
 }
 
@@ -321,14 +412,14 @@ private fun fmt(v: Double): String {
 }
 
 /** La gráfica visible como PNG transparente (sin fondo) para ponerla en la hoja. */
-private fun renderPng(size: IntSize, density: Float, v: GraphView, fns: List<Pair<Color, FunctionPlot.Fn>>, dark: Boolean): ByteArray {
+private fun renderPng(size: IntSize, density: Float, v: GraphView, curves: List<GraphCurve>, dark: Boolean): ByteArray {
     val bmp = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
     val canvas = androidx.compose.ui.graphics.Canvas(bmp.asImageBitmap())
     val scope = androidx.compose.ui.graphics.drawscope.CanvasDrawScope()
     scope.draw(
         androidx.compose.ui.unit.Density(density), androidx.compose.ui.unit.LayoutDirection.Ltr, canvas,
         androidx.compose.ui.geometry.Size(size.width.toFloat(), size.height.toFloat()),
-    ) { drawGraph(v, fns, dark) }
+    ) { drawGraph(v, curves, dark, Path()) }
     val out = ByteArrayOutputStream()
     bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
     bmp.recycle()

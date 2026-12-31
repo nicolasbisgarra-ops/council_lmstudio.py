@@ -1,8 +1,12 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package io.trazo.app.ui
 
 import android.content.Intent
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -27,24 +31,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,6 +79,9 @@ import io.trazo.app.data.UiStyle
 import io.trazo.core.MathNotes
 import io.trazo.core.Paper
 
+/** Desde este ancho las preferencias van en dos paneles. */
+private const val TWO_PANE_DP = 840
+
 /** Qué color libre se está eligiendo en las preferencias. */
 private sealed interface PrefColor {
     data object Accent : PrefColor
@@ -113,123 +114,142 @@ fun SettingsScreen(onBack: () -> Unit, initialSection: String? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     var resetTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val section = PreferenceSection.entries.firstOrNull { it.name == page }
+    // Tablet: secciones a la izquierda y contenido a la derecha; teléfono: lista y página.
+    val wide = LocalConfiguration.current.screenWidthDp >= TWO_PANE_DP
+    val shown = section ?: PreferenceSection.APPEARANCE.takeIf { wide }
     val focusManager = LocalFocusManager.current
     val update = store::update
     val openSection: (PreferenceSection) -> Unit = { target ->
         focusManager.clearFocus()
+        picking = null
         page = target.name
     }
     val back: () -> Unit = {
-        if (section == null || page == initialSection) onBack() else { page = null; picking = null }
+        if (wide || section == null || page == initialSection) onBack() else { page = null; picking = null }
     }
-    BackHandler(enabled = section != null) { back() }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(section?.title ?: "Preferencias") },
-                navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    BackHandler(enabled = !wide && section != null) { back() }
+    val listScroll = rememberScrollState()
+
+    val footer: @Composable () -> Unit = {
+        Text(
+            "Todo funciona sin conexión, salvo el Modo IA cuando lo usás y la sincronización con tus dispositivos (solo en la red de casa o Tailscale). Los cuadernos se guardan como trazos editables en este dispositivo.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+        )
+    }
+    val reset: @Composable (PreferenceSection?, Modifier) -> Unit = { target, modifier ->
+        StyledButton(onClick = { resetTarget = target?.name ?: "ALL" }, modifier = modifier, kind = ButtonKind.OUTLINED) {
+            Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (target == null) "Restablecer preferencias" else "Volver a fábrica")
+        }
+    }
+    val list: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.verticalScroll(listScroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 12.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, label = { Text("Buscar ajustes") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
-        },
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            key(section) {
-                Column(
-                    Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    if (section == null) {
-                        OutlinedTextField(
-                            value = query, onValueChange = { query = it }, label = { Text("Buscar ajustes") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (query.isBlank()) {
-                            PreferenceSection.entries.forEach { item ->
-                                PreferenceLink(item.icon(), item.title, item.summary, item.iconTint()) { openSection(item) }
-                            }
-                        } else {
-                            val search = query.preferenceSearchKey()
-                            val matches = PreferenceSection.entries.flatMap { item ->
-                                item.settingNames.filter { name ->
-                                    name.preferenceSearchKey().contains(search) || item.title.preferenceSearchKey().contains(search)
-                                }.map { name -> item to name }
-                            }
-                            if (matches.isEmpty()) Hint("No encontramos ajustes con ese nombre.")
-                            matches.forEach { (item, name) ->
-                                PreferenceLink(item.icon(), name, item.title, item.iconTint()) { openSection(item) }
-                            }
-                        }
-                    } else {
-                        SettingsPage(section, s, stylus, update) { picking = it }
-                    }
-
-                    val crashReport = lastCrashReport
-                    if (section == null && crashReport != null) {
-                        val crashAt = io.trazo.app.data.CrashReportStore.timeOf(crashReport)
-                        val stale = crashAt == null || (installedAt != null && crashAt < installedAt)
-                        Text(
-                            buildString {
-                                append("Último cierre: ")
-                                append(
-                                    crashAt?.let {
-                                        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
-                                            .format(java.util.Date(it))
-                                    } ?: "fecha desconocida",
-                                )
-                                if (stale) append(" · de una versión anterior, ya no aplica")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Informe de error de Trazo")
-                                    putExtra(Intent.EXTRA_TEXT, crashReport)
-                                }
-                                context.startActivity(Intent.createChooser(send, "Compartir último error"))
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        ) {
-                            Text("Compartir último error")
-                        }
-                        TextButton(
-                            onClick = {
-                                app.crashReports.clear()
-                                lastCrashReport = null
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        ) {
-                            Text("Borrar informe")
-                        }
-                        Text(
-                            "El informe contiene datos técnicos; no incluye mensajes de error ni contenido escrito.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    // Los perfiles del Modo IA tienen su propio borrado, por perfil.
-                    if (section != PreferenceSection.AI && section != PreferenceSection.SYNC) {
-                        OutlinedButton(onClick = { resetTarget = section?.name ?: "ALL" }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                            Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (section == null) "Restablecer preferencias" else "Volver a fábrica")
-                        }
-                    }
-                    Text(
-                        "Todo funciona sin conexión, salvo el Modo IA cuando lo usás y la sincronización con tus dispositivos (solo en la red de casa o Tailscale). Los cuadernos se guardan como trazos editables en este dispositivo.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                    )
+            if (query.isBlank()) {
+                PreferenceSection.entries.forEach { item ->
+                    PreferenceLink(item.icon(), item.title, item.summary, item.iconTint(), selected = wide && item == shown) { openSection(item) }
                 }
+            } else {
+                val search = query.preferenceSearchKey()
+                val matches = PreferenceSection.entries.flatMap { item ->
+                    item.settingNames.filter { name ->
+                        name.preferenceSearchKey().contains(search) || item.title.preferenceSearchKey().contains(search)
+                    }.map { name -> item to name }
+                }
+                if (matches.isEmpty()) Hint("No encontramos ajustes con ese nombre.")
+                matches.forEach { (item, name) ->
+                    PreferenceLink(item.icon(), name, item.title, item.iconTint()) { openSection(item) }
+                }
+            }
+
+            lastCrashReport?.let { crashReport ->
+                val crashAt = io.trazo.app.data.CrashReportStore.timeOf(crashReport)
+                val stale = crashAt == null || (installedAt != null && crashAt < installedAt)
+                Text(
+                    buildString {
+                        append("Último cierre: ")
+                        append(
+                            crashAt?.let {
+                                java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                    .format(java.util.Date(it))
+                            } ?: "fecha desconocida",
+                        )
+                        if (stale) append(" · de una versión anterior, ya no aplica")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                StyledButton(
+                    onClick = {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Informe de error de Trazo")
+                            putExtra(Intent.EXTRA_TEXT, crashReport)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Compartir último error"))
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    kind = ButtonKind.OUTLINED,
+                ) { Text("Compartir último error") }
+                StyledButton(
+                    onClick = {
+                        app.crashReports.clear()
+                        lastCrashReport = null
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    kind = ButtonKind.TEXT,
+                ) { Text("Borrar informe") }
+                Text(
+                    "El informe contiene datos técnicos; no incluye mensajes de error ni contenido escrito.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            reset(null, Modifier.align(Alignment.CenterHorizontally))
+            if (!wide) footer()
+        }
+    }
+    val detail: @Composable (PreferenceSection, Modifier) -> Unit = { target, modifier ->
+        key(target) {
+            Box(modifier.verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.readingWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SettingsPage(target, s, stylus, update) { picking = it }
+                    // Los perfiles del Modo IA tienen su propio borrado, por perfil.
+                    if (target != PreferenceSection.AI && target != PreferenceSection.SYNC) {
+                        reset(target, Modifier.align(Alignment.CenterHorizontally))
+                    }
+                    footer()
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = { BackBar(if (wide) "Preferencias" else section?.title ?: "Preferencias", back) },
+    ) { padding ->
+        // Los campos de las páginas quedan por encima del teclado.
+        Box(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    list(Modifier.width(320.dp).fillMaxHeight())
+                    VerticalDivider()
+                    detail(shown!!, Modifier.weight(1f).fillMaxHeight())
+                }
+            } else if (shown == null) {
+                list(Modifier.readingWidth().fillMaxHeight())
+            } else {
+                detail(shown, Modifier.fillMaxSize())
             }
         }
     }
@@ -296,14 +316,26 @@ private fun PreferenceSection.icon(): ImageVector = when (this) {
 private fun PreferenceSection.iconTint(): Color = if (this == PreferenceSection.AI) Color.Unspecified else LocalContentColor.current
 
 @Composable
-private fun PreferenceLink(icon: ImageVector, title: String, summary: String, tint: Color, onClick: () -> Unit) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.clickable(role = Role.Button, onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun PreferenceLink(icon: ImageVector, title: String, summary: String, tint: Color, selected: Boolean = false, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = if (selected) scheme.primaryContainer else scheme.surfaceContainer,
+        contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.clickable(role = Role.Button, onClick = onClick).semantics { this.selected = selected }.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(icon, null, Modifier.size(24.dp), tint = tint)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Hint(summary)
+                Text(
+                    summary, style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -354,7 +386,7 @@ private fun SettingsPage(
             PrefCard("Colores rápidos") {
                 Hint("Los cinco colores de la barra del editor. Tocá uno para cambiarlo.")
                 Row5(s.quickColors, onPick = { pick(PrefColor.Quick(it)) })
-                TextButton(onClick = { update { it.copy(quickColors = DEFAULT_QUICK_COLORS) } }) { Text("Volver a los colores de fábrica") }
+                StyledButton(onClick = { update { it.copy(quickColors = DEFAULT_QUICK_COLORS) } }, kind = ButtonKind.TEXT) { Text("Volver a los colores de fábrica") }
             }
         }
         PreferenceSection.PAPER -> {
@@ -416,7 +448,7 @@ private fun SettingsPage(
             Text("Color de lo autocompletado", style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 ColorDot(s.mathResultColor, selected = false, onClick = { pick(PrefColor.MathResult) }, size = 32.dp, description = "Cambiar el color de lo autocompletado")
-                TextButton(onClick = { update { it.copy(mathResultColor = MathNotes.DEFAULT_RESULT_COLOR) } }) { Text("Volver al verde") }
+                StyledButton(onClick = { update { it.copy(mathResultColor = MathNotes.DEFAULT_RESULT_COLOR) } }, kind = ButtonKind.TEXT) { Text("Volver al verde") }
             }
             Hint("Lo autocompletado no se guarda como tinta: se recalcula al cambiar la cuenta. «Calcular» con el lazo sí lo escribe en la hoja.")
         }
@@ -442,7 +474,7 @@ private fun SettingsPage(
 internal fun PrefCard(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel(title, Modifier.padding(start = 4.dp))
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
         }
     }
@@ -457,13 +489,19 @@ private fun Hint(text: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StyleGrid(current: UiStyle, onPick: (UiStyle) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Columnas iguales: tantas como entren de 140 dp, sin dejar un hueco al costado.
+        val fit = ((maxWidth + 10.dp) / 150.dp).toInt()
+        val columns = if (fit >= UiStyle.entries.size) UiStyle.entries.size else fit.coerceIn(2, 3)
+        // Medio dp menos para que el redondeo a píxeles no empuje la última columna abajo.
+        val cardWidth = (maxWidth - 10.dp * (columns - 1)) / columns - 0.5.dp
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         UiStyle.entries.forEach { st ->
             val selected = st == current
             val (bg, surface, accent, text) = st.swatch
             Column(
                 Modifier
-                    .width(136.dp)
+                    .width(cardWidth)
                     .clip(RoundedCornerShape(14.dp))
                     .border(
                         if (selected) 3.dp else 1.dp,
@@ -484,10 +522,11 @@ private fun StyleGrid(current: UiStyle, onPick: (UiStyle) -> Unit) {
                 }
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Text(st.label, style = MaterialTheme.typography.labelLarge)
-                    Text(st.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    Text(st.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, minLines = 2, maxLines = 3)
                 }
             }
         }
+    }
     }
 }
 

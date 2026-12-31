@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -71,6 +70,10 @@ fun ImageCropDialog(vm: EditorViewModel, s: EditorViewModel.ImageEditSession, da
         preview = vm.previewImage(s, quad, preset)?.asImageBitmap()
     }
 
+    // Teléfono apaisado: sin la explicación y con todo en una fila, para que la imagen no quede diminuta.
+    val screen = LocalConfiguration.current
+    val compact = screen.screenHeightDp < 480 && screen.screenWidthDp >= 720
+
     Dialog(onDismissRequest = vm::cancelImageEdit, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -78,7 +81,7 @@ fun ImageCropDialog(vm: EditorViewModel, s: EditorViewModel.ImageEditSession, da
                     if (s.existing == null) "Insertar imagen" else "Recortar y ajustar",
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Text(
+                if (!compact) Text(
                     if (showPreview) "Así va a quedar en la hoja, debajo de la tinta."
                     else "Arrastrá las esquinas hasta los bordes de la hoja o la pizarra: se endereza sola.",
                     style = MaterialTheme.typography.bodySmall,
@@ -93,20 +96,61 @@ fun ImageCropDialog(vm: EditorViewModel, s: EditorViewModel.ImageEditSession, da
                         CropPane(image, quad) { quad = it }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (p in ImagePreset.entries) {
-                        FilterChip(selected = preset == p, onClick = { preset = p }, label = { Text(p.label) })
-                    }
+                val presets: @Composable () -> Unit = { ChoiceRow(ImagePreset.entries, preset, { it.label }, { preset = it }) }
+                if (!compact) presets()
+                CropActions(
+                    leading = presets.takeIf { compact },
+                    whole = { modifier ->
+                        StyledButton(onClick = { quad = PageImages.FULL_QUAD }, modifier, ButtonKind.TEXT, enabled = quad != PageImages.FULL_QUAD) {
+                            Text("Toda la imagen")
+                        }
+                    },
+                    toggle = { modifier ->
+                        StyledButton(onClick = { showPreview = !showPreview }, modifier, ButtonKind.TEXT) {
+                            Text(if (showPreview) "Recortar" else "Vista previa")
+                        }
+                    },
+                    cancel = { modifier -> StyledButton(onClick = vm::cancelImageEdit, modifier, ButtonKind.OUTLINED) { Text("Cancelar") } },
+                    accept = { modifier ->
+                        StyledButton(onClick = { vm.finishImageEdit(quad, preset) }, modifier, enabled = !vm.imageBusy) {
+                            if (vm.imageBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text("Listo")
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Las cuatro acciones en una fila, o de a dos por fila si el teléfono es angosto. */
+@Composable
+private fun CropActions(
+    leading: (@Composable () -> Unit)?,
+    whole: @Composable (Modifier) -> Unit,
+    toggle: @Composable (Modifier) -> Unit,
+    cancel: @Composable (Modifier) -> Unit,
+    accept: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 560.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                leading?.invoke()
+                whole(Modifier)
+                toggle(Modifier)
+                Spacer(Modifier.weight(1f))
+                cancel(Modifier)
+                accept(Modifier)
+            }
+        } else {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    whole(Modifier.weight(1f))
+                    toggle(Modifier.weight(1f))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { quad = PageImages.FULL_QUAD }, enabled = quad != PageImages.FULL_QUAD) { Text("Toda la imagen") }
-                    TextButton(onClick = { showPreview = !showPreview }) { Text(if (showPreview) "Recortar" else "Vista previa") }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = vm::cancelImageEdit) { Text("Cancelar") }
-                    Button(onClick = { vm.finishImageEdit(quad, preset) }, enabled = !vm.imageBusy) {
-                        if (vm.imageBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Text("Listo")
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cancel(Modifier.weight(1f))
+                    accept(Modifier.weight(1f))
                 }
             }
         }

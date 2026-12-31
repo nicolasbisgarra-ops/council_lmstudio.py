@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,7 +60,10 @@ internal fun DeviceLogSettings(enabled: Boolean, onChange: (Boolean) -> Unit) {
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
+            StyledButton(kind = ButtonKind.OUTLINED, onClick = { context.startActivity(io.trazo.app.bench.BenchmarkActivity.intent(context)) }) {
+                Text("Prueba de rendimiento")
+            }
+            StyledButton(kind = ButtonKind.OUTLINED, onClick = {
                 scope.launch {
                     val file = withContext(Dispatchers.IO) { runCatching { log.exportFile(context.cacheDir) }.getOrNull() }
                         ?: return@launch
@@ -76,8 +77,8 @@ internal fun DeviceLogSettings(enabled: Boolean, onChange: (Boolean) -> Unit) {
                     context.startActivity(Intent.createChooser(send, "Compartir registro"))
                 }
             }) { Text("Compartir registro") }
-            TextButton(onClick = { version++ }) { Text("Actualizar") }
-            TextButton(onClick = {
+            StyledButton(kind = ButtonKind.TEXT, onClick = { version++ }) { Text("Actualizar") }
+            StyledButton(kind = ButtonKind.TEXT, onClick = {
                 scope.launch { withContext(Dispatchers.IO) { log.clear() }; version++ }
             }) { Text("Borrar") }
         }

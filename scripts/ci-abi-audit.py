@@ -61,7 +61,13 @@ def audit(path: Path, required_abi: str | None = None, required_library: str | N
                 if head[:4] != b'\x7fELF' or head[5] != 1 or head[6] != 1:
                     raise ValueError(f"encabezado ELF inválido: {info.filename}")
                 expected_class, expected_machine = ABI[p.parts[1]]
-                if head[4] != expected_class or struct.unpack('<H', head[18:20])[0] != expected_machine:
+                machine = struct.unpack('<H', head[18:20])[0]
+                # NPU de Qualcomm: las «Skel» de QNN son código del DSP Hexagon (32 bits, EM_QDSP6) que LiteRT
+                # carga desde la carpeta de bibliotecas de la app. Solo se aceptan con ese nombre.
+                if HEXAGON_SKEL.fullmatch(p.name) and head[4] == 1 and machine == EM_QDSP6:
+                    libraries[(p.parts[1], p.name)] = info.filename
+                    continue
+                if head[4] != expected_class or machine != expected_machine:
                     raise ValueError(f"ELF no coincide con ABI {p.parts[1]}: {info.filename}")
                 libraries[(p.parts[1], p.name)] = info.filename
     except (zipfile.BadZipFile, EOFError, RuntimeError) as exc:
@@ -78,6 +84,10 @@ def audit(path: Path, required_abi: str | None = None, required_library: str | N
     return libraries
 
 
+EM_QDSP6 = 164
+HEXAGON_SKEL = re.compile(r'libQnnHtpV\d+Skel\.so')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('apks', nargs='+', type=Path)
@@ -90,6 +100,8 @@ def main() -> int:
             libs = audit(apk, args.require_abi if index == 0 else None,
                          args.require_library if index == 0 else None)
             print(f'OK: {apk.name}, {len(libs)} bibliotecas ELF validadas')
+            for abi, name in sorted(libs):
+                print(f'  {abi}/{name}')
     except (ValueError, OSError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1

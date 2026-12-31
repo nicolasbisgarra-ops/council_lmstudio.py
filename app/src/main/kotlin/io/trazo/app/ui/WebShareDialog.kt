@@ -47,12 +47,13 @@ internal fun WebShareDialog(onDismiss: () -> Unit) {
     val web = LocalContext.current.trazo.web
     val st by web.state.collectAsState()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        web.showCode()
-        while (true) {
+    LaunchedEffect(Unit) { web.showCode() }
+    // El reloj corre solo mientras el código sigue vigente.
+    LaunchedEffect(st.codeExpiresAt) {
+        do {
             now = System.currentTimeMillis()
             delay(1000)
-        }
+        } while (now < st.codeExpiresAt)
     }
     // Fuera del diálogo no queda ningún código vigente: solo entran los navegadores ya vinculados.
     DisposableEffect(Unit) { onDispose { web.cancelCode() } }

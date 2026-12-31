@@ -48,6 +48,7 @@ class DeviceStateRecorder(private val context: Context, filesDir: File) {
     private var lastThermal = -1
     private val pending = StringBuilder()
     private var slowThisTick = 0
+    private var lastVsync = Long.MIN_VALUE
 
     /** Pantalla visible; la pone la navegación. Cada cambio queda como acción. */
     @Volatile var screen: String = ""
@@ -68,7 +69,11 @@ class DeviceStateRecorder(private val context: Context, filesDir: File) {
     }
 
     private val frameListener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
-        if (running && metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 0L) {
+        // El mismo cuadro llegaba dos veces (registro de la Tab S11: hasta 227 cuadros/s a 120 Hz y cada cuadro
+        // lento anotado doble). Un cuadro por vsync: el repetido se descarta.
+        val vsync = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        if (running && vsync != lastVsync && metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 0L) {
+            lastVsync = vsync
             val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
             frames.onFrameDuration(total, periodNanos)
             // Cada cuadro claramente lento, con su hora, para cruzarlo con lo que se estaba haciendo.
@@ -101,6 +106,9 @@ class DeviceStateRecorder(private val context: Context, filesDir: File) {
             frames.reset(keepClock = false)
             InkProbe.reset()
             ActionTrace.recorder = this
+            lastVsync = Long.MIN_VALUE
+            // Por si quedó registrado de antes: sacarlo primero evita recibir cada cuadro dos veces.
+            runCatching { window.removeOnFrameMetricsAvailableListener(frameListener) }
             runCatching { window.addOnFrameMetricsAvailableListener(frameListener, handler) }
             record("start")
             // Con qué equipo se midió: modelo, Android y versión de Trazo (para comparar registros).

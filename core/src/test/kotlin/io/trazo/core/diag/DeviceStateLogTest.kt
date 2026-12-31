@@ -73,7 +73,8 @@ class DeviceStateLogTest {
                 inkDraws = if (i < 30) 100 else 0, inkDrawAvgMs = 3f, inkDrawWorstMs = 12f,
                 strokes = if (i < 30) 500 else -1, inking = if (i < 10) 0.5f else 0f,
             )
-        } + DeviceSample(t = base + 41 * 15_000L, event = "trim:15", screen = "Editor")
+        } + DeviceSample(t = base + 41 * 15_000L, event = "trim:15", screen = "Editor") +
+            DeviceSample(t = base + 42 * 15_000L, event = "trim:20", screen = "Editor")
         val text = DeviceStateLog.summarize(samples)
         assertTrue(text, "- Editor: 2.0 % (600/30000)" in text)
         assertTrue(text, "hoja 3.0 ms prom" in text)
@@ -81,6 +82,7 @@ class DeviceStateLogTest {
         assertTrue(text, "- Notebooks: 0 % (0/10000)" in text || "- Notebooks: 0.0 % (0/10000)" in text)
         assertTrue(text, "pico 139/512 MB" in text)
         assertTrue(text, "Avisos de poca memoria: 1" in text)
+        assertTrue(text, "Veces que pasó a segundo plano: 1" in text)
         assertTrue(text, "Escribiendo" in text)
         assertTrue(text, "Consumo sin cargar" in text)
         assertEquals("Sin muestras todavía.", DeviceStateLog.summarize(emptyList()))

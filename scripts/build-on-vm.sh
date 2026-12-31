@@ -24,7 +24,10 @@ yes | sdkmanager --licenses >/dev/null || true
 sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 echo "sdk.dir=$SDK" > local.properties
 
-./gradlew --console=plain :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -Ptrazo.frames=true
+# El emulador de esta VM es x86_64: con --emulator la APK lleva también esa ABI (la del teléfono, solo arm64-v8a).
+ABIS=()
+[ "${1:-}" = "--emulator" ] && ABIS=(-Ptrazo.abis=arm64-v8a,x86_64)
+./gradlew --console=plain :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -Ptrazo.frames=true "${ABIS[@]}"
 mkdir -p output
 cp app/build/outputs/apk/debug/app-debug.apk output/Trazo-debug.apk
 cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk output/Trazo-debug-androidTest.apk

@@ -1,8 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package io.trazo.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -26,12 +24,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -105,13 +100,8 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
 
     // Va dentro del scroll de Ajustes: sin Scaffold, que pediría una altura finita.
     Column(Modifier.fillMaxWidth()) {
-            TopAppBar(
-                title = { Text("Modelos locales") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            )
+        // Sin márgenes del sistema: ya está debajo del encabezado de Preferencias.
+        BackBar("Modelos locales", onBack, insets = WindowInsets(0))
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -121,7 +111,8 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
+            StyledButton(
+                kind = ButtonKind.OUTLINED,
                 enabled = !busy,
                 onClick = { importPicker.launch(arrayOf("*/*")) },
                 modifier = Modifier.fillMaxWidth(),
@@ -129,9 +120,10 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Icon(TrazoIcons.Import, contentDescription = null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (busy) "Importando…" else "Importar .task o .gguf")
+                Text(if (busy) "Importando…" else "Importar .task, .gguf o .litertlm")
             }
-            OutlinedButton(
+            StyledButton(
+                kind = ButtonKind.OUTLINED,
                 enabled = !busy && models.any { it.modelFile.extension.equals("gguf", ignoreCase = true) },
                 onClick = { projectorPicker.launch(arrayOf("*/*")) },
                 modifier = Modifier.fillMaxWidth(),
@@ -140,7 +132,8 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 Spacer(Modifier.width(8.dp))
                 Text("Importar proyector de imagen .mmproj para GGUF")
             }
-            OutlinedButton(
+            StyledButton(
+                kind = ButtonKind.OUTLINED,
                 enabled = !busy,
                 onClick = { downloadDialog = true },
                 modifier = Modifier.fillMaxWidth(),
@@ -159,7 +152,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 )
             }
             if (downloadJob?.isActive == true) {
-                TextButton(onClick = { downloadJob?.cancel() }) { Text("Cancelar descarga") }
+                StyledButton(kind = ButtonKind.TEXT, onClick = { downloadJob?.cancel() }) { Text("Cancelar descarga") }
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             if (models.isEmpty()) {
@@ -172,7 +165,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                         Icon(AiStarsIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("Todavía no hay modelos", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Elegí un archivo .task compatible con MediaPipe o un .gguf compatible con llama.cpp.",
+                            "Elegí un archivo .task (MediaPipe), un .gguf (llama.cpp) o un .litertlm (LiteRT-LM, puede usar el NPU).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -208,7 +201,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Hugging Face exige una revisión fija de 40 dígitos. Otras URL HTTPS necesitan SHA-256.")
                     OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL HTTPS") }, singleLine = true)
-                    OutlinedTextField(value = fileName, onValueChange = { fileName = it }, label = { Text("Nombre archivo .task, .gguf o .mmproj") }, singleLine = true)
+                    OutlinedTextField(value = fileName, onValueChange = { fileName = it }, label = { Text("Nombre archivo .task, .gguf, .litertlm o .mmproj") }, singleLine = true)
                     OutlinedTextField(value = digest, onValueChange = { digest = it }, label = { Text("SHA-256 opcional para Hugging Face fijo") }, singleLine = true)
                 }
             },
@@ -276,7 +269,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                 else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     projectors.forEach { file ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
+                            StyledButton(kind = ButtonKind.TEXT, 
                                 onClick = {
                                     store.attachProjector(model.id, file)
                                     projectorTarget = null
@@ -289,7 +282,7 @@ fun LocalModelsScreen(onBack: () -> Unit, onUse: (LocalModel) -> Unit = {}) {
                             }) { Icon(Icons.Filled.Delete, contentDescription = "Quitar ${file.name}") }
                         }
                     }
-                    TextButton(onClick = {
+                    StyledButton(kind = ButtonKind.TEXT, onClick = {
                         store.attachProjector(model.id, null)
                         projectorTarget = null
                     }) { Text("Sin proyector") }
@@ -352,9 +345,9 @@ private fun LocalModelRow(
                     Icon(Icons.Filled.Delete, contentDescription = "Quitar $name")
                 }
             }
-            TextButton(onClick = onUse, modifier = Modifier.align(Alignment.End)) { Text("Usar") }
+            StyledButton(kind = ButtonKind.TEXT, onClick = onUse, modifier = Modifier.align(Alignment.End)) { Text("Usar") }
             if (model.modelFile.extension.equals("gguf", ignoreCase = true)) {
-                TextButton(onClick = onProjector, modifier = Modifier.align(Alignment.End)) {
+                StyledButton(kind = ButtonKind.TEXT, onClick = onProjector, modifier = Modifier.align(Alignment.End)) {
                     Text(projectorName?.let { "Proyector: $it" } ?: "Asociar proyector .mmproj")
                 }
             }

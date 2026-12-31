@@ -57,7 +57,7 @@ Pruebas instrumentadas (emulador o dispositivo): `./gradlew :app:connectedDebugA
 
 Solo el motor, sin Android SDK: `./gradlew -Ptrazo.coreOnly=true :core:test`.
 
-La APK también la genera GitHub Actions (artefacto `trazo-build`); el job `emulator` corre las pruebas instrumentadas y graba la demo (artefacto `trazo-emulator`). Si el mensaje del commit lleva `[publicar]`, CI sube la APK a la rama apenas compila y, si el emulador pasa, también la demo, las capturas y los resultados (`scripts/ci-publish.sh`).
+La APK también la genera GitHub Actions (artefacto `trazo-build`); el job `emulator` corre las pruebas instrumentadas y graba la demo (artefacto `trazo-emulator`). Si el mensaje del commit lleva `[publicar]`, CI sube la APK a la rama apenas compila y, si el emulador pasa, también la demo, las capturas y los resultados (`scripts/ci-publish.sh`). El job `liviana` arma `Trazo.apk`, la versión sin depuración: arranca más rápido y es la recomendada para usar todos los días.
 
 ## Uso rápido
 

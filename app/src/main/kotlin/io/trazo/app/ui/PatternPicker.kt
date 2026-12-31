@@ -1,5 +1,6 @@
 package io.trazo.app.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -15,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -95,7 +99,7 @@ fun PatternPicker(
     if (only != null && sections.none { it.first == only }) only = null
     val shown = remember(sections, query, only) { filterSections(sections, query, only) }
     Column(modifier) {
-        if (showSearch) SearchField(query, { query = it }, "Buscar signo o sección", Modifier.fillMaxWidth().padding(bottom = 8.dp))
+        if (showSearch) PatternSearch(query, { query = it }, Modifier.fillMaxWidth().padding(bottom = 8.dp))
         if (showSections && sections.size > 1) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
@@ -153,6 +157,36 @@ fun PatternTile(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
+        }
+    }
+}
+
+/** Buscador angosto de una sola línea (~48 dp), para que entre en el panel lateral. */
+@Composable
+private fun PatternSearch(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyMedium
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = style.copy(color = scheme.onSurface),
+        cursorBrush = SolidColor(scheme.primary),
+        modifier = modifier,
+    ) { field ->
+        Row(
+            Modifier.heightIn(min = 48.dp).border(1.dp, scheme.outline, LocalUiStyle.current.menuShape).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Search, null, tint = scheme.onSurfaceVariant)
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                if (value.isEmpty()) Text(
+                    "Buscar signo o sección", style = style, color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                field()
+            }
+            if (value.isNotEmpty()) IconButton(onClick = { onChange("") }) { Icon(Icons.Filled.Clear, "Limpiar búsqueda") }
         }
     }
 }
