@@ -33,6 +33,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('scripts/ci-robolectric.sh') }}
+      - name: Android para las pruebas de pantalla
+        run: scripts/ci-robolectric.sh
       # Las pruebas JVM se ejecutan siempre de nuevo (--rerun): sin eso Gradle restauraba sus
       # resultados de la caché y el run no demostraba haberlas corrido.
       - name: Pruebas JVM del motor + pruebas unitarias de la app (ejecución fresca)
