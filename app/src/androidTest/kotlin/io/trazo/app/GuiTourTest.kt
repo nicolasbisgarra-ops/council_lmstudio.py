@@ -182,10 +182,11 @@ class GuiTourTest {
             forgetOldTree()
             // Lo que queda fuera de la fila no está en el árbol: si no aparece, se sigue deslizando.
             val b = device.findObject(By.desc(desc))?.visibleBounds
-            // Entero en pantalla (puede tocar el borde) y sin recortar a lo ancho: los botones redondos
-            // miden algo menos de ancho que de alto.
+            // Entero en pantalla (puede tocar el borde) y sin recortar ni a lo ancho ni a lo alto: los botones
+            // redondos miden casi lo mismo de ancho que de alto. Fuera de la fila, UiAutomator puede dar una
+            // franja de 1 px pegada al borde de la barra, que no se puede tocar.
             if (b != null && b.left >= 0 && b.top >= 0 && b.right <= device.displayWidth && b.bottom <= device.displayHeight &&
-                b.width() * 5 >= b.height() * 4
+                b.width() * 5 >= b.height() * 4 && b.height() * 5 >= b.width() * 4
             ) return
             // Se alternan el gesto de UiAutomator, corto para no pasarse, y la acción de accesibilidad, que avanza
             // una pantalla de la fila. Al llegar a una punta se vuelve para el otro lado.
