@@ -24,8 +24,10 @@ android {
         applicationId = "io.trazo"
         minSdk = 26
         targetSdk = 35
+        // El número no sube con cada mejora: mientras sea el mismo se puede volver a un APK anterior sin
+        // desinstalar (Android no deja instalar uno menor). El nombre sí, para distinguirlos en el registro.
         versionCode = 10
-        versionName = "0.2.7"
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += trazoAbis
@@ -62,9 +64,13 @@ android {
     }
 
     buildTypes {
+        // La APK para usar todos los días. Android compila de verdad el código de una app que no es de depuración
+        // (con src/main/baseline-prof.txt como guía) y Compose va mucho más rápido que en la debug.
         release {
+            // Sin achicar: LiteRT-LM, MediaPipe y jlatexmath buscan clases por nombre.
             isMinifyEnabled = false
-            // APK de prueba instalable: firmada con la clave debug. Cambiar antes de publicar.
+            // Con la misma clave que la debug: se instala una encima de la otra sin perder cuadernos.
+            // Cambiar antes de publicar en una tienda.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

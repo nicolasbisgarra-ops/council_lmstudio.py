@@ -94,9 +94,48 @@ jobs:
             app/build/reports/tests/
             app/build/test-results/
 
+  # La APK para usar: Android compila de verdad el código de una app que no es de depuración, y todo va bastante más
+  # rápido que en la de pruebas. Se arma a la par de la otra y solo para arm64: pesa la mitad.
+  liviana:
+    name: APK liviana
+    runs-on: ubuntu-latest
+    concurrency:
+      group: android-liviana-${{ github.ref }}
+      cancel-in-progress: false
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar
+        run: |
+          ./gradlew --console=plain --stacktrace :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk Trazo.apk
+          ls -la Trazo.apk && sha256sum Trazo.apk
+      - name: Auditar la APK
+        run: |
+          python3 -I scripts/ci-abi-audit.py --require-abi arm64-v8a --require-library "$TRAZO_NATIVE_REQUIRED_LIB" Trazo.apk
+          # La lista de lo que Android deja compilado de antemano tiene que ir adentro.
+          unzip -l Trazo.apk | grep 'assets/dexopt/baseline.prof'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trazo-liviana-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Trazo.apk
+          if-no-files-found: error
+      # La misma, suelta: en el teléfono se baja y se instala sin descomprimir nada.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: Trazo.apk
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
   emulator:
     name: Emulador (${{ matrix.fase }})
-    needs: build
+    needs: [build, liviana]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -112,12 +151,19 @@ jobs:
             gpu: swiftshader_indirect
           - fase: interfaz
             gpu: guest
+          - fase: liviana
+            gpu: swiftshader_indirect
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: trazo-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifact
+      - uses: actions/download-artifact@v4
+        if: ${{ matrix.fase == 'liviana' }}
+        with:
+          name: trazo-liviana-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifact/output
       # Cada fase escribe en un directorio vacío propio: el artifact lleva solo lo de esta fase y
       # de este run, con la procedencia de la compilación que probó.
       - name: Comprobar procedencia

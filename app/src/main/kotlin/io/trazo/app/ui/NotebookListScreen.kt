@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.provider.OpenableColumns
 import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -171,6 +172,8 @@ fun NotebookListScreen(onOpen: (String, Int?) -> Unit, onPatterns: () -> Unit, o
     // También cuando la sincronización trae cambios de otro dispositivo.
     val synced by repo.changes.collectAsState()
     LaunchedEffect(synced) { refresh() }
+    // El sistema anota cuándo el inicio quedó usable y optimiza el arranque hasta ahí.
+    ReportDrawnWhen { loaded }
 
     /** Lectura/escritura de archivos fuera del hilo principal, con aviso del resultado. */
     fun io(done: String, failed: String, block: () -> Unit) {

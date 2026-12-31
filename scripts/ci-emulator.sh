@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Corre en el emulador de CI: instala las APK, ejecuta las pruebas instrumentadas y graba la
 # demo automatizada con screenrecord. Uso: ci-emulator.sh <dir-con-apks> <dir-salida> [fases]
-# fases: «pruebas», «interfaz» y/o «demo» separadas por comas (por defecto, todas).
+# fases: «pruebas», «interfaz», «demo» y/o «liviana» separadas por comas (por defecto, las tres primeras;
+# «liviana» necesita además Trazo.apk en <dir-con-apks>).
 set -uo pipefail
 APKS="${1:-output}"
 OUT="${2:-output/emulator}"
@@ -12,6 +13,7 @@ SUF="$(echo "$FASES" | tr , -)"
 mkdir -p "$OUT"
 instrument_fail=0
 format_fail=0
+light_fail=0
 RUNNER="io.trazo.test/androidx.test.runner.AndroidJUnitRunner"
 
 adb wait-for-device
@@ -32,11 +34,13 @@ diag() {
   echo "-- $1: carga $(timeout 15 adb shell cat /proc/loadavg | tr -d '\r'); $(timeout 15 adb shell dumpsys power 2>/dev/null | grep -oE 'mWakefulness=[A-Za-z]+' | head -n 1)"
   focus
 }
-# Toca el botón con ese resource-id en la ventana activa (diálogos de error del sistema).
+# Lo que hay en la ventana activa, un control por línea.
 # Solo sin instrumentación en curso: `uiautomator dump` choca con UiAutomation.
-tap_res() {
+screen() { timeout 20 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/ui.xml | tr '>' '\n'; }
+# Toca el primer control de la ventana activa que tenga el atributo $1, escrito como sale en el volcado.
+tap_node() {
   local b
-  b="$(timeout 20 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep "resource-id=\"$1\"" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -n 1 | grep -oE '[0-9]+')" || return 1
+  b="$(screen | grep -F -- "$1" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -n 1 | grep -oE '[0-9]+')" || return 1
   set -- $b
   [ $# -eq 4 ] && timeout 10 adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
 }
@@ -52,7 +56,7 @@ settle() {
       echo "Esperando sistema estable ($i): ${f:-sin foco}"
       if echo "$f" | grep -qE 'Not Responding|Application Error'; then
         bad=$((bad + 1))
-        [ "$bad" -ge 2 ] && { tap_res "android:id/aerr_wait" || tap_res "android:id/aerr_close" || true; }
+        [ "$bad" -ge 2 ] && { tap_node 'resource-id="android:id/aerr_wait"' || tap_node 'resource-id="android:id/aerr_close"' || true; }
       fi
       # El broadcast es ordenado y espera a SystemUI: con SystemUI colgado puede bloquear.
       [ $((i % 3)) -eq 1 ] && { timeout 8 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true; }
@@ -202,9 +206,84 @@ if [ "$(timeout 20 adb get-state 2>/dev/null)" != "device" ]; then
   exit 1
 fi
 fi
+
+# La APK que se usa todos los días (sin depurar), instalada encima de la de pruebas: tiene que encontrar los
+# cuadernos, abrir uno y dejar escribir. De paso mide cuánto tarda en abrir cada una.
+if has liviana; then
+echo "== APK liviana =="
+log() { echo "$*" | tee -a "$OUT/liviana.txt"; }
+fail() { log "FALLÓ: $*"; light_fail=1; }
+# Espera hasta 30 s a que en pantalla haya algo con el atributo $1.
+wait_node() { local i; for i in $(seq 1 15); do screen | grep -qF -- "$1" && return 0; sleep 2; done; return 1; }
+# «+1s234ms» → 1234
+millis() { sed -E 's/^\+//; s/^([0-9]+)s([0-9]+)ms$/\1 \2/; s/^([0-9]+)ms$/0 \1/' <<< "$1" | awk 'NF == 2 { print $1 * 1000 + $2 }'; }
+# Cinco arranques en frío: hasta el primer cuadro y hasta tener los cuadernos puestos.
+cold() {
+  local i first full="" firsts="" fulls=""
+  for i in 1 2 3 4 5; do
+    timeout 20 adb shell am force-stop io.trazo
+    timeout 20 adb logcat -c
+    sleep 3
+    first="$(timeout 60 adb shell am start -W -n io.trazo/io.trazo.app.MainActivity | tr -d '\r' | sed -n 's/^TotalTime: //p')"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 1
+      full="$(timeout 20 adb logcat -d | tr -d '\r' | grep -oE 'Fully drawn io[.]trazo/[^:]*: [+][0-9sm]+' | tail -n 1 | grep -oE '[+][0-9sm]+$')"
+      [ -n "$full" ] && break
+    done
+    firsts="$firsts $first"; fulls="$fulls $(millis "$full")"
+  done
+  median() { tr ' ' '\n' <<< "$1" | grep -E '^[0-9]+$' | sort -n | awk '{ v[NR] = $1 } END { print NR ? v[int((NR + 1) / 2)] : "?" }'; }
+  log "$1: primer cuadro $(median "$firsts") ms, cuadernos a la vista $(median "$fulls") ms (en frío:$firsts /$fulls)"
+}
+
+# Los tres cuadernos de muestra los deja la de pruebas.
+timeout 180 adb shell am instrument -w -e formato liviana -e class io.trazo.app.GuiTourTest#formFactor "$RUNNER" | tee "$OUT/liviana.txt"
+grep -q "^OK (" "$OUT/liviana.txt" || fail "no se pudieron crear los cuadernos de muestra"
+settle 1
+cold "De pruebas (debug)"
+
+LIGHT="$APKS/Trazo.apk"
+if ! adb shell getprop ro.product.cpu.abilist | grep -q arm64-v8a; then
+  # Este emulador no ejecuta arm64: se prueba la misma APK sin las bibliotecas nativas (solo las usa la IA local).
+  tools="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+  LIGHT="$(mktemp -d)/Trazo.apk"
+  cp "$APKS/Trazo.apk" "$LIGHT.tmp" && zip -q -d "$LIGHT.tmp" 'lib/*' && "$tools/zipalign" -f 4 "$LIGHT.tmp" "$LIGHT" &&
+    "$tools/apksigner" sign --ks app/debug.keystore --ks-pass pass:android "$LIGHT"
+  log "Emulador sin arm64: se instala sin bibliotecas nativas"
+fi
+timeout 20 adb shell am force-stop io.trazo
+adb install -r "$LIGHT" || fail "no se instala encima de la de pruebas"
+adb shell dumpsys package io.trazo | grep -E '^ *(pkgFlags|flags)=' | grep -q DEBUGGABLE && fail "la APK liviana es de depuración"
+timeout 20 adb logcat -c
+timeout 60 adb shell am start -W -n io.trazo/io.trazo.app.MainActivity
+if wait_node 'text="Cálculo I"'; then
+  timeout 30 adb exec-out screencap -p > "$OUT/trazo-liviana-1-cuadernos.png"
+  tap_node 'text="Cálculo I"'
+  if wait_node 'content-desc="Pluma"'; then
+    screen | grep -F 'content-desc="Deshacer"' | grep -q 'enabled="true"' && fail "«Deshacer» ya estaba prendido al abrir"
+    timeout 20 adb shell input stylus swipe 300 1500 800 1700 600
+    sleep 2
+    screen | grep -F 'content-desc="Deshacer"' | grep -q 'enabled="true"' || fail "el lápiz no escribe"
+    timeout 30 adb exec-out screencap -p > "$OUT/trazo-liviana-2-editor.png"
+  else
+    fail "no abre un cuaderno"
+  fi
+else
+  fail "no muestra los cuadernos que había"
+fi
+timeout 30 adb shell pidof io.trazo >/dev/null || fail "se cerró"
+timeout 60 adb logcat -d > "$OUT/logcat-liviana-uso.txt"
+grep -A 12 "FATAL EXCEPTION" "$OUT/logcat-liviana-uso.txt" | grep -q "Process: io.trazo" && fail "se cerró con un error"
+cold "Liviana recién instalada"
+# Lo que Android hace solo la primera noche que el equipo queda cargando.
+timeout 60 adb shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE io.trazo/androidx.profileinstaller.ProfileInstallReceiver
+timeout 300 adb shell cmd package compile -m speed-profile -f io.trazo || fail "Android no pudo compilarla"
+cold "Liviana ya optimizada por Android"
+fi
 timeout 60 adb logcat -d -t 2000 > "$OUT/logcat-$SUF.txt" || true
 
 status=$((instrument_fail | format_fail))
+[ "$light_fail" -eq 0 ] || status=1
 logs=()
 has pruebas && logs+=(pruebas-instrumentadas.txt)
 has interfaz && logs+=(interfaz.txt selector-color.txt)

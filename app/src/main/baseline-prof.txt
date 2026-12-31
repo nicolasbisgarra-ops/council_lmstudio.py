@@ -1,0 +1,9 @@
+# Qué código deja Android compilado de antemano en la APK liviana (release), en vez de interpretarlo las primeras veces:
+# todo lo de Trazo y las bibliotecas con las que lee y guarda los cuadernos. Las reglas de Compose vienen en las suyas.
+# En la APK de pruebas (debug) Android no lo usa.
+HSPLio/trazo/**->**(**)**
+Lio/trazo/**;
+HSPLkotlinx/serialization/**->**(**)**
+Lkotlinx/serialization/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
